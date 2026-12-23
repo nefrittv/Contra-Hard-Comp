@@ -1,0 +1,29 @@
+# Build artifacts
+build/
+*.exe
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.zip
+
+# Local backups, user config & save states
+backup_pre_sfx/
+saves/
+*.ksv
+*.ini
+
+# Sega Genesis / Mega Drive ROM dumps (never commit copyrighted ROMs!)
+*.gen
+*.md
+*.bin
+*.smd
+*.rom
+!README.md
+!*.MD
+
+# Python cache
+tools/__pycache__/
+*.pyc

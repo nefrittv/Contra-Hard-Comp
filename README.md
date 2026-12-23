@@ -1,0 +1,91 @@
+<p align="center">
+  <img src="src/Contra%20Hard%20Comp.png" width="128" height="128" alt="Contra Hard Comp">
+</p>
+
+<h1 align="center">Contra Hard Comp</h1>
+
+<p align="center">
+  Native Windows x64 PC client &amp; static Motorola 68000-to-C recompilation runtime for <b>Contra: Hard Corps</b> / <b>Probotector</b> (Sega Genesis / Mega Drive), written in C with zero third-party runtime DLL dependencies.
+</p>
+
+> **Legal Notice / ROM Requirement**
+> **No copyrighted game ROMs, sprites, audio banks, or original game assets are included in this repository or in prebuilt releases.**
+> To run the game, you must supply your own **official cartridge dump** of *Contra: Hard Corps* (US / JP / translated) or *Probotector* (EU) from an original Sega Genesis / Mega Drive cartridge. Any filename is accepted (`.gen`, `.md`, `.bin`, `.smd`, `.rom`), including automatic Super Magic Drive (`.smd`) de-interleaving and region auto-detection.
+
+---
+
+## Technical Highlights
+
+### 1. Static M68K-to-C Recompilation + Hybrid Execution Core
+- **Static Recompiler (`tools/m68k_recomp.py`)**: Recursive-descent 68000 disassembler with Konami `(d8, PC, Xn)` jump-table discovery (`190` jump tables, `27,760` instructions across `8,784` statically recompiled native C basic blocks).
+- **O(1) Native Dispatch LUT**: Direct function-pointer table dispatch for CRC-matched dumps, paired with a cycle-accurate 68000 fallback interpreter for RAM-resident HBlank trampolines (`0xFFFFE004`), supervisor edge cases, and alternate regional/patched *Contra: Hard Corps* cartridge dumps.
+- **Bit-Exact Determinism**: Verified 100% register/cycle bit-identical between the static recompiler and reference 68000 core, ensuring deterministic save states and zero-desync lockstep netplay.
+
+### 2. Video Pipeline (YM7101 VDP + Direct3D 11)
+- Scanline-accurate Sega Genesis VDP supporting 68k/fill/copy DMA, per-line H/V scroll, Window plane, Shadow/Highlight, and optional **No Sprite Limit** (eliminates hardware 20-sprites-per-scanline flicker).
+- Native **Direct3D 11** presentation with selectable windowed resolutions from **1366×768 up to 4K (3840×2160)** and Borderless Fullscreen (`Alt+Enter`).
+- Custom HLSL shaders: **Sharp Bilinear**, **Pixel Nearest**, and **CRT Scanlines**.
+- **Classic 4:3** and **Stretch 16:9** aspect modes (`F4`), locked strictly to native **60 FPS** via high-precision QPC pacing.
+
+### 3. Hardware-Exact Audio + Dedicated Uninterrupted Gunfire Synth
+- Sample-interleaved Z80 + integer **Yamaha YM2612 (OPN2)** (14-bit log-sin/exp tables, exact FM phase modulation & feedback, 64-rate EG, SSG-EG, LFO AM/PM, DAC Channel 6 PCM at 53,267 Hz resampled to 44.1 kHz) + **SN76489 PSG**.
+- **Uninterrupted Gunfire SFX (PC Enhancement)**: On original Mega Drive hardware, player weapon SFX share YM2612/PSG channels with enemy hit & explosion effects, causing shooting audio to cut out under heavy action. `Contra Hard Comp` runs a dedicated shadow **WeaponSynth** (isolated Z80 + YM2612 + PSG instance) that intercepts player weapon commands (`0x25–0x3E` on Z80 mailbox `0xA01E00`) and mixes them cleanly on top of the main audio bus — toggleable back to *Original Genesis* behavior in the menu.
+- Instant **Stereo / Mono** toggle (`F9`).
+
+### 4. Built-in Cartridge Bay Launcher
+- Launches into an interactive **Cartridge Bay** UI when no ROM is inserted (mouse, keyboard, gamepad, and drag-and-drop supported).
+- Supports **Insert / Change ROM**, **Folder Auto-Scan**, and **Eject ROM** at runtime directly from the `ESC` menu.
+- Validates Sega Mega Drive headers, Konami product serials (`T-95106`, `T-95036`, `T-95066`, `T-95116`), and CRC32 fingerprints; automatically rejects unrelated files.
+
+### 5. Zero-VPN Online Co-op & LAN Multiplayer
+- **Cross-Country Online Room Codes**: Pure-C Winsock2 MQTT 3.1.1 signaling/relay transport (`TCP_NODELAY`) with automatic redundant broker failover + background STUN NAT traversal and automatic upgrade to **direct UDP P2P**. Works across countries and strict CGNAT with no Radmin/Hamachi/port-forwarding required.
+- **Direct LAN Mode**: UDP `27888` with automatic LAN broadcast host discovery (`27889`) and UPnP IGD port mapping.
+- Deterministic lockstep with 8-frame redundant input packets, live ping display, configurable input delay (`1–12` frames), and host-initiated state resync on load/reset.
+- *Note: Both players must load an identical ROM dump for synchronized netplay.*
+
+### 6. Controls, Save States & UX
+- **10 Save State Slots** (`saves/slot_0..9.ksv`) with CRC32 integrity verification (`F5` Save / `F6` Cycle Slot / `F8` Load).
+- **Full Keyboard Rebinding** for all 12 Sega Genesis 6-button inputs independently for Player 1 and Player 2 (saved to `Contra Hard Comp.ini`).
+- **Auto-Detected Gamepads**: Xbox / XInput + generic USB / DirectInput (including 6-button Sega USB controllers) with switchable **Classic Genesis** and **Modern Action** layouts (`Back + Start` opens the menu).
+- Live in-menu **Option Info** descriptions for every setting.
+
+---
+
+## Quick Start
+
+1. Download the latest release (`Contra Hard Comp.exe`) from **Releases** or build from source.
+2. Provide your own **official cartridge dump** of *Contra: Hard Corps* / *Probotector* (any filename; `.gen`, `.md`, `.bin`, `.smd`, `.rom`):
+   - Drop the ROM file next to `Contra Hard Comp.exe` (or into a `roms\` subfolder), **or**
+   - Drag and drop the ROM directly onto `Contra Hard Comp.exe` / the Launcher window, **or**
+   - Click **`[+] INSERT ROM`** in the Cartridge Bay launcher.
+3. Press **`ESC`** or **`F1`** at any time to configure Video, Audio, Controls, Cartridge Insert/Eject, Save States, or Online/LAN Co-op.
+
+### Default Hotkeys
+| Key | Action |
+|---|---|
+| `ESC` / `F1` | Pause & Settings Menu (Gamepad: `Back + Start`) |
+| `Alt + Enter` | Toggle Borderless Fullscreen / Windowed |
+| `F2` | Toggle Top HUD Status Bar |
+| `F4` | Toggle Aspect Ratio (`Classic 4:3` / `Stretch 16:9`) |
+| `F5` / `F8` | Quick Save / Quick Load active slot |
+| `F6` | Cycle Save Slot (`0–9`) |
+| `F9` | Toggle Audio `Stereo` / `Mono` |
+
+---
+
+## Building from Source (Windows x64)
+
+Requirements:
+- **Visual Studio 2022 Build Tools** (MSVC x64 + Windows 10/11 SDK)
+
+```bat
+build.bat
+```
+
+Output: `Contra Hard Comp.exe` (standalone x64 executable linked only against standard Windows system libraries: `user32`, `gdi32`, `comdlg32`, `shell32`, `d3d11`, `dxgi`, `d3dcompiler`, `dxguid`, `winmm`, `ws2_32`).
+
+### Automated Self-Test
+```bat
+"Contra Hard Comp.exe" --headless-test 920 --rom "path\to\your_contra_dump.gen"
+```
+Verifies static recompiler vs. interpreter bit-exact parity, VDP/audio output, save-state round-trip, config persistence, live online room sync, and cartridge eject/re-insert lifecycle.

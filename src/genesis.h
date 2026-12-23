@@ -1,0 +1,82 @@
+#ifndef MYGAME_GENESIS_H
+#define MYGAME_GENESIS_H
+
+#include "types.h"
+#include "m68k.h"
+#include "vdp.h"
+#include "z80.h"
+#include "ym2612.h"
+#include "psg.h"
+
+/* 6-button Sega Genesis pad bitmask (1 = pressed) */
+#define PAD_UP     0x0001u
+#define PAD_DOWN   0x0002u
+#define PAD_LEFT   0x0004u
+#define PAD_RIGHT  0x0008u
+#define PAD_B      0x0010u
+#define PAD_C      0x0020u
+#define PAD_A      0x0040u
+#define PAD_START  0x0080u
+#define PAD_Z      0x0100u
+#define PAD_Y      0x0200u
+#define PAD_X      0x0400u
+#define PAD_MODE   0x0800u
+
+#define AUDIO_SAMPLES_PER_FRAME 735 /* 44100 / 60 */
+
+typedef struct PadState {
+    u16 buttons;     /* Active-high bitmask (PAD_*) */
+    u8  data_reg;    /* Last written port data byte */
+    u8  ctrl_reg;    /* Port direction control byte */
+    u8  th_counter;  /* 6-button TH toggle counter (0..7) */
+    u8  th_prev;     /* Previous TH bit */
+    u16 th_timeout;  /* Scanlines since last TH toggle */
+} PadState;
+
+/* Dedicated Shadow Audio Chip for Uninterrupted Player Shooting SFX (non-serialized PC enhancement) */
+typedef struct WeaponSynth {
+    Z80    z80;
+    YM2612 ym;
+    PSG    psg;
+    u8     driver_image[Z80_RAM_SIZE];
+    u8     has_driver_image;
+    u8     active;
+    u8     cmd_q[32];
+    u8     q_head;
+    u8     q_tail;
+    u32    shots_routed;
+} WeaponSynth;
+
+struct Genesis {
+    M68K   cpu;
+    VDP    vdp;
+    Z80    z80;
+    YM2612 ym;
+    PSG    psg;
+
+    u8     ram[RAM_SIZE];
+    PadState pad[2];
+    u8     io_ext_data;
+    u8     io_ext_ctrl;
+    u8     region;        /* 0xA0 = USA NTSC 60Hz, 0x20 = JP NTSC 60Hz */
+    u8     tmss_locked;
+
+    u32    frame_count;
+    double audio_acc;
+
+    /* Audio output for current frame (interleaved stereo s16: L, R) */
+    s16    audio_buf[AUDIO_SAMPLES_PER_FRAME * 2];
+    int    audio_samples_ready;
+
+    /* Dedicated uninterrupted gunfire SFX layer (PC enhancement, does not affect game determinism) */
+    u8          uninterrupted_gunfire; /* 1 = ON (default), 0 = Original Genesis channel stealing */
+    WeaponSynth sfx;
+};
+
+void genesis_init(Genesis *g);
+void genesis_reset(Genesis *g);
+void genesis_sfx_reinit_from_z80(Genesis *g);
+void genesis_set_pad(Genesis *g, int player, u16 buttons);
+void genesis_run_frame(Genesis *g);
+
+#endif /* MYGAME_GENESIS_H */
