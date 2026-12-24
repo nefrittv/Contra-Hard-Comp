@@ -1,4 +1,5 @@
 #include "genesis.h"
+#include "m68k_ops.h"
 #include "rom_loader.h"
 
 void genesis_init(Genesis *g) {
@@ -65,6 +66,9 @@ void genesis_reset(Genesis *g) {
     u8 nsl = g->vdp.no_sprite_limit;
     u8 reg = g_rom_region_byte ? g_rom_region_byte : 0xA0u;
     u8 ugf = g->uninterrupted_gunfire;
+    u8 h3  = g->jp_3hit_lifebar;
+    u8 uc  = g->jp_unlim_cont;
+    u8 gha = g->gameplay_hooks_active;
     u8 use_rc = (u8)(g_rom_recomp_match ? 1 : 0);
 
     memset(g->ram, 0, sizeof(g->ram));
@@ -77,6 +81,11 @@ void genesis_reset(Genesis *g) {
 
     g->region = reg;
     g->uninterrupted_gunfire = ugf;
+    g->jp_3hit_lifebar = h3;
+    g->jp_unlim_cont = uc;
+    g->gameplay_hooks_active = gha;
+    g->cont_hook_returning = 0;
+    g->open_client_menu_req = 0;
     g->tmss_locked = 0;
     g->frame_count = 0;
     g->audio_acc = 0.0;
@@ -169,12 +178,200 @@ static void pad_write(PadState *p, u8 val) {
     p->data_reg = val;
 }
 
+/* Ensure VRAM tiles 0x000D (full HP pip) and 0x000E (empty HP pip) are visible.
+ * All official Contra: Hard Corps / Probotector ROMs already contain these tiles in VRAM;
+ * synthesize clean geometric pips ONLY if a custom ROM wiped them to all-zero! */
+static void ensure_hp_hud_tiles(VDP *v) {
+    u32 off_full  = 0x000Du * 32u;
+    u32 off_empty = 0x000Eu * 32u;
+    int full_nonzero = 0;
+    for (u32 i = 0; i < 32u; i++) {
+        if (v->vram[off_full + i] != 0u) { full_nonzero = 1; break; }
+    }
+    if (full_nonzero) return;
+
+    static const u8 fallback_full[32] = {
+        0x00,0x00,0x00,0x00, 0x01,0x11,0x11,0x10,
+        0x01,0xDD,0xDD,0x10, 0x01,0xDD,0xDD,0x10,
+        0x01,0xDD,0xDD,0x10, 0x01,0xDD,0xDD,0x10,
+        0x01,0x11,0x11,0x10, 0x00,0x00,0x00,0x00
+    };
+    static const u8 fallback_empty[32] = {
+        0x00,0x00,0x00,0x00, 0x01,0x11,0x11,0x10,
+        0x01,0x00,0x00,0x10, 0x01,0x00,0x00,0x10,
+        0x01,0x00,0x00,0x10, 0x01,0x00,0x00,0x10,
+        0x01,0x11,0x11,0x10, 0x00,0x00,0x00,0x00
+    };
+    memcpy(v->vram + off_full,  fallback_full,  32u);
+    memcpy(v->vram + off_empty, fallback_empty, 32u);
+}
+
+/* Push HUD Command 4 (lifebar refresh) into the game's native HUD queue at 0xFFFFA1F4 */
+static void enqueue_hud_hp_refresh(Genesis *g, int player, u8 cur_hp, u8 max_hp) {
+    u8 hud_state = g->ram[0xA086u];
+    if (hud_state == 2u || hud_state == 4u) return;
+
+    u32 q = 0xA1F4u;
+    for (int i = 0; i < 31; i++, q += 2u) {
+        if (g->ram[q] == 0u) {
+            g->ram[q]      = (u8)(0x04u | (player ? 0x80u : 0x00u));
+            g->ram[q + 1u] = (u8)((cur_hp & 0x0Fu) | ((max_hp & 0x0Fu) << 4));
+            g->ram[q + 2u] = 0u;
+            return;
+        }
+    }
+}
+
+void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont) {
+    u8 new_h3 = (u8)(jp_3hit_lifebar ? 1 : 0);
+    u8 prev_h3 = g->jp_3hit_lifebar;
+    u8 was_active = g->gameplay_hooks_active;
+
+    g->jp_3hit_lifebar       = new_h3;
+    g->jp_unlim_cont         = (u8)(jp_unlim_cont ? 1 : 0);
+    g->gameplay_hooks_active = 1u; /* Menu settings ALWAYS take priority over ROM region defaults! */
+
+    /* Live mid-game sync when switching 3-Hit Lifebar ON/OFF while playing */
+    if ((!was_active || prev_h3 != new_h3) && g->ram[0xA080u] != 0u) {
+        u8 target_max = new_h3 ? 3u : 1u;
+        for (int p = 0; p < 2; p++) {
+            if ((g->ram[0xA081u] & (1u << p)) == 0u) continue;
+            u32 base = (p == 0) ? 0xFA00u : 0xFA20u;
+            u8 cur = g->ram[base + 13u];
+            u8 mx  = g->ram[base + 18u];
+            if (target_max > mx && cur > 0u) {
+                cur = (u8)(cur + (target_max - mx));
+            }
+            if (cur > target_max) cur = target_max;
+            g->ram[base + 13u] = cur;
+            g->ram[base + 18u] = target_max;
+            enqueue_hud_hp_refresh(g, p, cur, target_max);
+        }
+    }
+}
+
+/* Intercept auto-detected ROM patch PCs in both static recompiler and 68k interpreter.
+ * Menu settings ALWAYS override the loaded ROM's built-in defaults (JP / US / Probotector / RU). */
+int genesis_try_rom_hook(Genesis *g, u32 pc) {
+    M68K *c = &g->cpu;
+
+    /* 1. Player Damage Hit-Point Subtraction (3-Hit ON) vs One-Hit Kill (3-Hit OFF) */
+    if (pc == g_rom_patches.hp_dmg_op_addr && pc != 0u) {
+        u32 hp_addr = (u32)(c->a[2] + 13u);
+        if (g->jp_3hit_lifebar) {
+            /* JP 3-Hit mode: sub.b d1, 13(a2) */
+            u8 cur = bus_read8(g, hp_addr);
+            u8 res = m68k_sub8(c, m68k_get_d8(c, 1), cur);
+            bus_write8(g, hp_addr, res);
+        } else {
+            /* 1-Hit mode (enforced even on JP ROM when 3-Hit is OFF!): clr.b 13(a2) */
+            bus_write8(g, hp_addr, 0u);
+            c->sr = (u16)((c->sr & ~(SR_N | SR_V | SR_C)) | SR_Z);
+        }
+        c->pc = pc + 4u;
+        c->cycles -= 16;
+        c->total_cycles += 16ull;
+        return 1;
+    }
+
+    /* 2. HUD Command 4 (Visual 3-Hit Lifebar Drawer when ON, Blank when OFF) */
+    if (pc == g_rom_patches.hud_hp_draw_addr && pc != 0u) {
+        u8 packed = bus_read8(g, c->a[6]);
+        c->a[6] += 1u;
+        bus_write16(g, c->a[5], 0x8F02u);
+        bus_write32(g, c->a[5], c->d[7]);
+        if (g->jp_3hit_lifebar) {
+            int cur = (int)(packed & 0x0Fu);
+            int mx  = (int)((packed >> 4) & 0x0Fu);
+            ensure_hp_hud_tiles(&g->vdp);
+            for (int i = 0; i < 4; i++) {
+                u16 tile;
+                if (cur > 0)     { tile = 0x800Du; cur--; mx--; }
+                else if (mx > 0) { tile = 0x800Eu; mx--; }
+                else             { tile = 0x8006u; }
+                bus_write16(g, c->a[5] - 4u, tile);
+            }
+        } else {
+            /* 1-Hit mode: clear the 4 lifebar tile slots with blank HUD tile 0x8006 */
+            for (int i = 0; i < 4; i++) {
+                bus_write16(g, c->a[5] - 4u, 0x8006u);
+            }
+        }
+        /* RTS */
+        c->pc = bus_read32(g, c->a[7]);
+        c->a[7] += 4u;
+        c->cycles -= 96;
+        c->total_cycles += 96ull;
+        return 1;
+    }
+
+    /* 3a. Unlimited Continues ON on US / Probotector ROM: skip $FA44 decrement & digit print */
+    if (g->jp_unlim_cont && pc == g_rom_patches.continue_sub_addr && pc != 0u &&
+        g_rom_patches.continue_skip_target != 0u) {
+        c->pc = g_rom_patches.continue_skip_target;
+        c->cycles -= 10;
+        c->total_cycles += 10ull;
+        return 1;
+    }
+
+    /* 3b. Unlimited Continues OFF on JP ROM: enforce 5 limited continues + digit display + Game Over! */
+    if (!g->jp_unlim_cont && pc == g_rom_patches.jp_continue_enter_addr && pc != 0u &&
+        g_rom_patches.continue_gameover_addr != 0u) {
+        if (g->cont_hook_returning) {
+            g->cont_hook_returning = 0u;
+            return 0; /* Now run the original CONTINUE text print at jp_continue_enter_addr */
+        }
+        u16 rem = (u16)(bus_read16(g, 0xFFFFFA44u) - 1u);
+        bus_write16(g, 0xFFFFFA44u, rem);
+        if ((s16)rem <= 0) {
+            c->pc = g_rom_patches.continue_gameover_addr;
+            c->cycles -= 28;
+            c->total_cycles += 28ull;
+            return 1;
+        }
+        if (g_rom_patches.draw_num_addr != 0u) {
+            /* Call ROM's native number printer (x=0x19, y=0x12, val=rem), then RTS back to pc! */
+            g->cont_hook_returning = 1u;
+            c->d[6] = 0x00000019u;
+            c->d[7] = 0x00000012u;
+            m68k_set_d16(c, 0, rem);
+            c->a[7] -= 4u;
+            bus_write32(g, c->a[7], pc);
+            c->pc = g_rom_patches.draw_num_addr;
+            c->cycles -= 44;
+            c->total_cycles += 44ull;
+            return 1;
+        }
+        return 0;
+    }
+
+    /* 4. Redirect Title Screen OPTIONS / SETTINGS directly to our PC client ESC settings menu! */
+    if (pc == g_rom_patches.title_enter_opt_addr && pc != 0u) {
+        /* Restore Title Screen idle timer ($A400 = 0x0258) so closing our menu stays cleanly on Title */
+        bus_write16(g, 0xFFFFA400u, 0x0258u);
+        g->open_client_menu_req = 1u;
+        /* RTS back to Title Screen loop without entering the native ROM Options screen */
+        c->pc = bus_read32(g, c->a[7]);
+        c->a[7] += 4u;
+        c->cycles -= 20;
+        c->total_cycles += 20ull;
+        return 1;
+    }
+
+    return 0;
+}
+
 /* ===== 68000 Memory Bus ===== */
 u8 bus_read8(Genesis *g, u32 addr) {
     addr &= 0xFFFFFFu;
 
     /* Cartridge ROM (0x000000 - 0x3FFFFF) */
     if (addr < 0x400000u) {
+        /* Dynamic override of 4-byte character HP table (menu setting always overrides ROM default!) */
+        if (g->gameplay_hooks_active && g_rom_patches.hp_table_addr != 0u &&
+            addr >= g_rom_patches.hp_table_addr && addr < g_rom_patches.hp_table_addr + 4u) {
+            return g->jp_3hit_lifebar ? 3u : 1u;
+        }
         if (addr < g_rom_size) return g_rom_data[addr];
         return 0xFFu;
     }

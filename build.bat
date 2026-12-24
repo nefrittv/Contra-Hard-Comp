@@ -14,7 +14,7 @@ del /q build\*.res 2>nul
 rc /nologo /fo "build\Contra Hard Comp.res" "src\Contra Hard Comp.rc"
 if errorlevel 1 exit /b 1
 
-cl /nologo /O2 /MD /W3 /MP /D_CRT_SECURE_NO_WARNINGS /Isrc ^
+cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /Isrc ^
     src\main.c ^
     src\rom_loader.c ^
     src\m68k_interp.c ^

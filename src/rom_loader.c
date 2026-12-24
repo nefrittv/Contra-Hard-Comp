@@ -7,13 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-u8   g_rom_data[ROM_MAX_SIZE];
-u32  g_rom_size = 0;
-u32  g_rom_crc32 = 0;
-int  g_rom_recomp_match = 0;
-u8   g_rom_region_byte = 0xA0u;
-char g_rom_loaded_path[512] = "";
-char g_rom_title_info[128] = "";
+u8         g_rom_data[ROM_MAX_SIZE];
+u32        g_rom_size = 0;
+u32        g_rom_crc32 = 0;
+int        g_rom_recomp_match = 0;
+u8         g_rom_region_byte = 0xA0u;
+char       g_rom_loaded_path[512] = "";
+char       g_rom_title_info[128] = "";
+RomPatches g_rom_patches;
 
 static u32 s_rom_crc_tab[256];
 static int s_rom_crc_ready = 0;
@@ -51,6 +52,7 @@ void rom_eject(void) {
     g_rom_region_byte = 0xA0u;
     g_rom_loaded_path[0] = '\0';
     g_rom_title_info[0] = '\0';
+    memset(&g_rom_patches, 0, sizeof(g_rom_patches));
 }
 
 static int mem_contains_ci(const u8 *hay, size_t hay_len, const char *needle) {
@@ -115,7 +117,8 @@ static int is_contra_hard_corps_rom(const u8 *rom, size_t sz, u32 crc) {
     /* 3. Official Konami product serials for Contra: Hard Corps / Probotector (US/JP/EU) */
     const u8 *serial = rom + 0x180;
     if (mem_contains_ci(serial, 14, "T-95106") || /* USA & Russian translations */
-        mem_contains_ci(serial, 14, "T-95036") || /* Japan */
+        mem_contains_ci(serial, 14, "T-95093") || /* Japan */
+        mem_contains_ci(serial, 14, "T-95036") || /* Alternate Japan */
         mem_contains_ci(serial, 14, "T-95066") || /* Alternate JP/US */
         mem_contains_ci(serial, 14, "T-95116")) { /* Europe Probotector */
         return 1;
@@ -258,6 +261,184 @@ static int probe_rom_file(const char *path, u8 **out_buf, size_t *out_size, u32 
     return 1;
 }
 
+static inline u16 rom_be16(const u8 *p) {
+    return (u16)(((u16)p[0] << 8) | p[1]);
+}
+
+static inline u32 rom_be32(const u8 *p) {
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
+}
+
+/*
+ * Scan any Contra: Hard Corps / Probotector ROM (JP, US, EU, translated, or patched)
+ * to locate the exact 68000 addresses for 3-Hit Lifebar, Unlimited Continues, and Title Options.
+ */
+static void rom_detect_patches(const u8 *rom, u32 sz, RomPatches *out) {
+    memset(out, 0, sizeof(*out));
+    if (!rom || sz < 0x40000u) return;
+
+    u32 code_limit = (sz < 0x40000u) ? sz : 0x40000u;
+
+    /* 1. Character HP Table:
+     *    4BF9 xx xx xx xx  7E 00  1E 2B 00 15  (lea <tbl>,a5; moveq #0,d7; move.b 21(a3),d7)
+     *    followed within 64 bytes by: 17 75 70 00 00 0D  17 6B 00 0D 00 12
+     */
+    for (u32 a = 0x000200u; a + 72u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x4BF9u &&
+            rom_be16(rom + a + 6u) == 0x7E00u &&
+            rom_be16(rom + a + 8u) == 0x1E2Bu &&
+            rom_be16(rom + a + 10u) == 0x0015u) {
+            u32 tbl = rom_be32(rom + a + 2u);
+            if (tbl + 4u <= sz) {
+                for (u32 k = 12u; k <= 64u && a + k + 12u <= code_limit; k += 2u) {
+                    if (rom_be16(rom + a + k) == 0x1775u &&
+                        rom_be16(rom + a + k + 2u) == 0x7000u &&
+                        rom_be16(rom + a + k + 4u) == 0x000Du &&
+                        rom_be16(rom + a + k + 6u) == 0x176Bu &&
+                        rom_be16(rom + a + k + 8u) == 0x000Du &&
+                        rom_be16(rom + a + k + 10u) == 0x0012u) {
+                        out->hp_table_addr = tbl;
+                        memcpy(out->orig_hp_table, rom + tbl, 4u);
+                        break;
+                    }
+                }
+            }
+            if (out->hp_table_addr) break;
+        }
+    }
+
+    /* 2. Damage subtraction opcode in player hit handler:
+     *    B2 FC D7 00 ... 45 F8 FA 00 ... 45 F8 FA 20 ... (932A|422A) 000D  1C2A 000D
+     */
+    for (u32 a = 0x000200u; a + 48u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0xB2FCu && rom_be16(rom + a + 2u) == 0xD700u) {
+            int saw_fa00 = 0, saw_fa20 = 0;
+            for (u32 k = 4u; k <= 36u && a + k + 8u <= code_limit; k += 2u) {
+                u16 w0 = rom_be16(rom + a + k);
+                u16 w1 = rom_be16(rom + a + k + 2u);
+                if (w0 == 0x45F8u && w1 == 0xFA00u) saw_fa00 = 1;
+                if (w0 == 0x45F8u && w1 == 0xFA20u) saw_fa20 = 1;
+                if (saw_fa00 && saw_fa20 &&
+                    (w0 == 0x932Au || w0 == 0x422Au) && w1 == 0x000Du &&
+                    rom_be16(rom + a + k + 4u) == 0x1C2Au &&
+                    rom_be16(rom + a + k + 6u) == 0x000Du) {
+                    out->hp_dmg_op_addr = a + k;
+                    break;
+                }
+            }
+            if (out->hp_dmg_op_addr) break;
+        }
+    }
+
+    /* 3. HUD Command 4 (Health Bar Drawer):
+     *    4D F8 A1 F4  4B F9 00 C0 00 04  (lea $A1F4.w,a6; lea $C00004,a5)
+     *    followed within 64 bytes by: 30 3B 00 <disp>  4E BB 00 <disp2>
+     *    Jump table at (pc_of_ext + disp), entry [4] = HUD HP drawer!
+     */
+    for (u32 a = 0x000200u; a + 80u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x4DF8u && rom_be16(rom + a + 2u) == 0xA1F4u &&
+            rom_be16(rom + a + 4u) == 0x4BF9u && rom_be32(rom + a + 6u) == 0x00C00004u) {
+            for (u32 k = 10u; k <= 64u && a + k + 8u <= code_limit; k += 2u) {
+                if (rom_be16(rom + a + k) == 0x303Bu &&
+                    rom_be16(rom + a + k + 4u) == 0x4EBBu) {
+                    s8 disp = (s8)rom[a + k + 3u];
+                    u32 tbl = (u32)((s32)(a + k + 2u) + (s32)disp);
+                    if (tbl + 10u <= sz) {
+                        s16 rel = (s16)rom_be16(rom + tbl + 8u); /* cmd 4 -> offset +8 */
+                        u32 tgt = (u32)((s32)tbl + (s32)rel);
+                        if (tgt < sz && (tgt & 1u) == 0) {
+                            out->hud_hp_draw_addr = tgt;
+                        }
+                    }
+                    break;
+                }
+            }
+            if (out->hud_hp_draw_addr) break;
+        }
+    }
+
+    /* 4. Limited Continues decrement (US / EU Probotector; absent on JP which is natively unlimited):
+     *    53 78 FA 44  4A 78 FA 44  (subq.w #1,$FA44.w; tst.w $FA44.w)
+     *    followed within 48 bytes by: 7E 16  (4E B9 | 61 00)  (moveq #$16,d7; jsr/bsr draw_text)
+     */
+    for (u32 a = 0x000200u; a + 56u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x5378u && rom_be16(rom + a + 2u) == 0xFA44u &&
+            rom_be16(rom + a + 4u) == 0x4A78u && rom_be16(rom + a + 6u) == 0xFA44u) {
+            for (u32 k = 8u; k <= 48u && a + k + 6u <= code_limit; k += 2u) {
+                u16 w0 = rom_be16(rom + a + k);
+                u16 w1 = rom_be16(rom + a + k + 2u);
+                if (w0 == 0x7E16u && (w1 == 0x4EB9u || w1 == 0x6100u)) {
+                    out->continue_sub_addr = a;
+                    out->continue_skip_target = a + k;
+                    break;
+                }
+            }
+            if (out->continue_sub_addr) break;
+        }
+    }
+
+    /* 4b. Continue Screen entry on JP ROM (for enforcing 5 continues when Unlimited Continues = OFF):
+     *     7E 16  4E B9 xx xx xx xx  42 38 B0 40  (moveq #$16,d7; jsr draw_text; clr.b $B040.w)
+     */
+    if (out->continue_sub_addr == 0u) {
+        for (u32 a = 0x000200u; a + 16u < code_limit; a += 2u) {
+            if (rom_be16(rom + a) == 0x7E16u &&
+                rom_be16(rom + a + 2u) == 0x4EB9u &&
+                rom_be16(rom + a + 8u) == 0x4238u &&
+                rom_be16(rom + a + 10u) == 0xB040u) {
+                out->jp_continue_enter_addr = a;
+                break;
+            }
+        }
+    }
+
+    /* 4c. Game Over submode entry (when continues run out):
+     *     43 F9 xx xx xx xx  4E B9 xx xx xx xx  11 FC 00 30 FA 48  31 FC 00 00 B0 40  31 FC 00 05 A0 04
+     */
+    for (u32 a = 0x000200u; a + 32u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x43F9u &&
+            rom_be16(rom + a + 6u) == 0x4EB9u &&
+            rom_be16(rom + a + 12u) == 0x11FCu && rom_be16(rom + a + 14u) == 0x0030u &&
+            rom_be16(rom + a + 16u) == 0xFA48u &&
+            rom_be16(rom + a + 18u) == 0x31FCu && rom_be16(rom + a + 20u) == 0x0000u &&
+            rom_be16(rom + a + 22u) == 0xB040u &&
+            rom_be16(rom + a + 24u) == 0x31FCu && rom_be16(rom + a + 26u) == 0x0005u &&
+            rom_be16(rom + a + 28u) == 0xA004u) {
+            out->continue_gameover_addr = a;
+            break;
+        }
+    }
+
+    /* 4d. Menu/Continue number printer (called in Options PLAYERS digit display):
+     *     30 38 FA 52  3C 3C 00 1E  3E 3C 00 06  4E B9 <draw_num_addr>
+     */
+    for (u32 a = 0x000200u; a + 20u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x3038u && rom_be16(rom + a + 2u) == 0xFA52u &&
+            rom_be16(rom + a + 4u) == 0x3C3Cu && rom_be16(rom + a + 6u) == 0x001Eu &&
+            rom_be16(rom + a + 8u) == 0x3E3Cu && rom_be16(rom + a + 10u) == 0x0006u &&
+            rom_be16(rom + a + 12u) == 0x4EB9u) {
+            u32 tgt = rom_be32(rom + a + 14u);
+            if (tgt < sz && (tgt & 1u) == 0) {
+                out->draw_num_addr = tgt;
+                break;
+            }
+        }
+    }
+
+    /* 5. Title Screen selecting OPTIONS / SETTINGS -> native Mode 5 transition:
+     *    42 38 A0 80  30 3C 00 05  4E F9 <mode_switch>  (clr.b $A080.w; move.w #5,d0; jmp mode_switch)
+     *    Intercepted to open our PC client settings menu instead of the native Genesis Options screen!
+     */
+    for (u32 a = 0x000200u; a + 14u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x4238u && rom_be16(rom + a + 2u) == 0xA080u &&
+            rom_be16(rom + a + 4u) == 0x303Cu && rom_be16(rom + a + 6u) == 0x0005u &&
+            rom_be16(rom + a + 8u) == 0x4EF9u) {
+            out->title_enter_opt_addr = a;
+            break;
+        }
+    }
+}
+
 int rom_load_file(const char *path, char *err_buf, size_t err_cap) {
     if (!path || !path[0]) {
         if (err_buf) snprintf(err_buf, err_cap, "Empty ROM path.");
@@ -278,6 +459,7 @@ int rom_load_file(const char *path, char *err_buf, size_t err_cap) {
     g_rom_crc32 = crc;
     g_rom_recomp_match = (crc == g_recomp_rom_crc32) ? 1 : 0;
     g_rom_region_byte = detect_region_byte(g_rom_data);
+    rom_detect_patches(g_rom_data, g_rom_size, &g_rom_patches);
 
     char full_path[512];
     DWORD n = GetFullPathNameA(path, (DWORD)sizeof(full_path), full_path, NULL);

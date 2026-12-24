@@ -35,15 +35,20 @@
 ### 4. Built-in Cartridge Bay Launcher
 - Launches into an interactive **Cartridge Bay** UI when no ROM is inserted (mouse, keyboard, gamepad, and drag-and-drop supported).
 - Supports **Insert / Change ROM**, **Folder Auto-Scan**, and **Eject ROM** at runtime directly from the `ESC` menu.
-- Validates Sega Mega Drive headers, Konami product serials (`T-95106`, `T-95036`, `T-95066`, `T-95116`), and CRC32 fingerprints; automatically rejects unrelated files.
+- Validates Sega Mega Drive headers, Konami product serials (`T-95106`, `T-95093`, `T-95036`, `T-95066`, `T-95116`), and CRC32 fingerprints; automatically rejects unrelated files.
 
-### 5. Zero-VPN Online Co-op & LAN Multiplayer
+### 5. Universal Region-Free Gameplay Options & Native Title Menu Integration
+- **3-Hit Lifebar (JP Style)** (`OFF` / `ON`, default `OFF`): Toggleable at any time (even live mid-level!) across **every** ROM region (USA, EU *Probotector*, Japan, translations). Fully decoupled from ROM defaults — `ON` enables the authentic Japanese 3-hit life system with invincibility frames and visual HUD health pips (`0x800D`/`0x800E`) on any ROM; `OFF` enforces classic 1-hit hardcore with no lifebar even on the Japanese ROM.
+- **Unlimited Continues (JP Style)** (`OFF` / `ON`, default `OFF`): `ON` enables unlimited continues with a clean continue screen on any ROM; `OFF` enforces 5 limited continues with remaining-credit display and Game Over even on the Japanese ROM.
+- **Unified Title Screen `OPTIONS` / `SETTINGS` Button**: Selecting `OPTIONS` / `SETTINGS` in the game's title menu on any ROM opens the native PC client settings panel directly instead of the legacy Mega Drive options screen.
+
+### 6. Zero-VPN Online Co-op & LAN Multiplayer
 - **Cross-Country Online Room Codes**: Pure-C Winsock2 MQTT 3.1.1 signaling/relay transport (`TCP_NODELAY`) with automatic redundant broker failover + background STUN NAT traversal and automatic upgrade to **direct UDP P2P**. Works across countries and strict CGNAT with no Radmin/Hamachi/port-forwarding required.
 - **Direct LAN Mode**: UDP `27888` with automatic LAN broadcast host discovery (`27889`) and UPnP IGD port mapping.
 - Deterministic lockstep with 8-frame redundant input packets, live ping display, configurable input delay (`1–12` frames), and host-initiated state resync on load/reset.
 - *Note: Both players must load an identical ROM dump for synchronized netplay.*
 
-### 6. Controls, Save States & UX
+### 7. Controls, Save States & UX
 - **10 Save State Slots** (`saves/slot_0..9.ksv`) with CRC32 integrity verification (`F5` Save / `F6` Cycle Slot / `F8` Load).
 - **Full Keyboard Rebinding** for all 12 Sega Genesis 6-button inputs independently for Player 1 and Player 2 (saved to `Contra Hard Comp.ini`).
 - **Auto-Detected Gamepads**: Xbox / XInput + generic USB / DirectInput (including 6-button Sega USB controllers) with switchable **Classic Genesis** and **Modern Action** layouts (`Back + Start` opens the menu).
@@ -82,7 +87,7 @@ Requirements:
 build.bat
 ```
 
-Output: `Contra Hard Comp.exe` (standalone x64 executable linked only against standard Windows system libraries: `user32`, `gdi32`, `comdlg32`, `shell32`, `d3d11`, `dxgi`, `d3dcompiler`, `dxguid`, `winmm`, `ws2_32`).
+Output: `Contra Hard Comp.exe` (fully standalone x64 executable statically linked with `/MT` — zero third-party or VC++ Redistributable DLL dependencies, linked only against standard Windows system libraries: `user32`, `gdi32`, `comdlg32`, `shell32`, `d3d11`, `dxgi`, `d3dcompiler`, `dxguid`, `winmm`, `ws2_32`).
 
 ### Automated Self-Test
 ```bat

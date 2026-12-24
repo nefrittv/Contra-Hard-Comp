@@ -35,6 +35,8 @@ typedef struct AppConfig {
     int           volume;         /* 0..100 */
     int           audio_mono;     /* 0=Stereo, 1=Mono */
     int           uninterrupted_gunfire; /* 1=Dedicated Gunfire Synth (Never cuts out!), 0=Original */
+    int           jp_3hit_lifebar; /* 0=OFF (1-Hit on ANY ROM), 1=ON (3-Hit JP Lifebar on ANY ROM) */
+    int           jp_unlim_cont;   /* 0=OFF (5 Continues on ANY ROM), 1=ON (Unlimited JP on ANY ROM) */
     int           no_sprite_limit;/* 0/1 */
     int           show_hud;       /* 0/1 */
     int           save_slot;      /* 0..9 */
@@ -78,6 +80,7 @@ typedef struct UIState {
 typedef enum UIAction {
     UI_ACT_NONE = 0,
     UI_ACT_APPLY_VIDEO,
+    UI_ACT_APPLY_GAMEPLAY,
     UI_ACT_SAVE_CONFIG,
     UI_ACT_ROM_INSERT,
     UI_ACT_ROM_EJECT,

@@ -18,6 +18,17 @@ LAUNCH (CLIENT SEPARATE FROM ROM):
   Settings are saved in Contra Hard Comp.ini, and save files in saves\slot_0..9.ksv.
   Frame rate: native 60 FPS.
 
+UNIVERSAL GAMEPLAY OPTIONS (REGION-INDEPENDENT, MENU-PRIMARY):
+  In ESC / F1 (or by selecting OPTIONS / SETTINGS directly from the game's Title Screen):
+  - 3-Hit Lifebar (OFF / ON):
+      ON  = Authentic Japanese 3-hit lifebar with visual HUD pips & invincibility frames on ANY ROM (US, Probotector, JP).
+      OFF = Classic 1-hit hardcore (no lifebar) on ANY ROM — even on the Japanese ROM.
+      Can be toggled live mid-stage!
+  - Unlim Continues (OFF / ON):
+      ON  = Unlimited continues (JP style) on ANY ROM.
+      OFF = 5 limited continues with counter -> Game Over on ANY ROM — even on the Japanese ROM.
+  - Title Screen OPTIONS / SETTINGS automatically opens this PC client's settings panel on every ROM.
+
 KEYBOARD SHORTCUTS:
   ESC / F1       — Settings menu (Cartridge, Controls, Display, Sound, Saves, Online/LAN)
   Alt + Enter    — Full-screen mode (Borderless Fullscreen) / Window

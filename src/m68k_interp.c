@@ -845,6 +845,9 @@ void m68k_run(Genesis *g, int target_cycles) {
             break;
         }
         u32 pc = c->pc & 0xFFFFFFu;
+        if (g->gameplay_hooks_active && genesis_try_rom_hook(g, pc)) {
+            continue;
+        }
         if (c->use_recomp && g_rom_recomp_match && pc < RECOMP_LUT_MAX_SIZE && (pc & 1u) == 0) {
             m68k_recomp_fn fn = g_recomp_lut[pc >> 1];
             if (fn) {

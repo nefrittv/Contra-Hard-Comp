@@ -130,6 +130,8 @@ enum MainMenuItems {
     MI_ROM_INSERT,
     MI_ROM_EJECT,
     MI_CONTROLS,
+    MI_LIFE_MODE,
+    MI_UNLIM_CONT,
     MI_RES,
     MI_FULLSCREEN,
     MI_ASPECT,
@@ -534,6 +536,12 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
 
     if (dir != 0) {
         switch (ui->cursor) {
+            case MI_LIFE_MODE:
+                cfg->jp_3hit_lifebar ^= 1;
+                return UI_ACT_APPLY_GAMEPLAY;
+            case MI_UNLIM_CONT:
+                cfg->jp_unlim_cont ^= 1;
+                return UI_ACT_APPLY_GAMEPLAY;
             case MI_RES:
                 cfg->res_index = (cfg->res_index + RES_PRESET_COUNT + dir) % RES_PRESET_COUNT;
                 return UI_ACT_APPLY_VIDEO;
@@ -580,6 +588,8 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
             case MI_ROM_INSERT:    return UI_ACT_ROM_INSERT;
             case MI_ROM_EJECT:     return UI_ACT_ROM_EJECT;
             case MI_CONTROLS:      ui->page = 1; ui->cursor = CI_BIND_0; ui->rebinding_idx = -1; return UI_ACT_NONE;
+            case MI_LIFE_MODE:     cfg->jp_3hit_lifebar ^= 1; return UI_ACT_APPLY_GAMEPLAY;
+            case MI_UNLIM_CONT:    cfg->jp_unlim_cont ^= 1; return UI_ACT_APPLY_GAMEPLAY;
             case MI_RES:           cfg->res_index = (cfg->res_index + 1) % RES_PRESET_COUNT; return UI_ACT_APPLY_VIDEO;
             case MI_FULLSCREEN:    cfg->fullscreen ^= 1; return UI_ACT_APPLY_VIDEO;
             case MI_ASPECT:        cfg->aspect = (cfg->aspect == ASPECT_CLASSIC_4_3) ? ASPECT_STRETCH_FULL : ASPECT_CLASSIC_4_3; return UI_ACT_APPLY_VIDEO;
@@ -671,6 +681,14 @@ static void get_main_menu_help(int idx, int rom_loaded, const char **l1, const c
         case MI_CONTROLS:
             *l1 = "Rebind all 12 keyboard keys for Player 1 and Player 2,";
             *l2 = "and switch between Classic Genesis and Modern gamepad maps.";
+            break;
+        case MI_LIFE_MODE:
+            *l1 = "ON: 3-hit lifebar + visual JP HUD pips on ANY ROM (US/EU/JP).";
+            *l2 = "OFF: 1-hit hardcore (no bar), even on the JP ROM!";
+            break;
+        case MI_UNLIM_CONT:
+            *l1 = "ON: infinite continues (JP style) on ANY ROM (US/EU/JP).";
+            *l2 = "OFF: 5 continues with counter -> Game Over, even on JP ROM!";
             break;
         case MI_RES:
             *l1 = "Sets the windowed resolution from 1366x768 up to 4K.";
@@ -1030,6 +1048,8 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
             snprintf(labels[MI_ROM_EJECT], 96, "   Cartridge: [Slot Empty]");
         }
         snprintf(labels[MI_CONTROLS],      96, ">> Controls: Keyboard Rebind & Gamepad Layout...");
+        snprintf(labels[MI_LIFE_MODE],     96, "3-Hit Lifebar  : < %s >", cfg->jp_3hit_lifebar ? "ON  (3-Hit JP)" : "OFF (1-Hit Classic)");
+        snprintf(labels[MI_UNLIM_CONT],    96, "Unlim Continues: < %s >", cfg->jp_unlim_cont ? "ON  (Unlimited JP)" : "OFF (5 Continues)");
         snprintf(labels[MI_RES],           96, "Resolution     : < %s >", g_res_presets[cfg->res_index].label);
         snprintf(labels[MI_FULLSCREEN],    96, "Display Mode   : < %s >", cfg->fullscreen ? "Borderless Fullscreen" : "Windowed");
         snprintf(labels[MI_ASPECT],        96, "Aspect Mode    : < %s >", aspect_names[asp_idx]);
@@ -1078,6 +1098,7 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
             if (i == MI_ROM_INSERT) tc = 0xFF60FFA0u;
             else if (i == MI_ROM_EJECT) tc = rom_loaded ? 0xFFFF8860u : 0xFF687888u;
             else if (i == MI_CONTROLS) tc = 0xFFFFB860u;
+            else if (i >= MI_LIFE_MODE && i <= MI_UNLIM_CONT) tc = 0xFF80F0FFu;
             else if (i >= MI_ONLINE_CODE && i <= MI_ONLINE_JOIN) tc = 0xFF60FF90u;
             if (i == ui->cursor) {
                 fill_rect(ui->pixels, mx + 6, ry - 2, mw - 20, 11, 0xFF1A4678u);

@@ -71,11 +71,20 @@ struct Genesis {
     /* Dedicated uninterrupted gunfire SFX layer (PC enhancement, does not affect game determinism) */
     u8          uninterrupted_gunfire; /* 1 = ON (default), 0 = Original Genesis channel stealing */
     WeaponSynth sfx;
+
+    /* Universal menu-driven gameplay rules (decoupled from ROM region: menu settings ALWAYS take priority!) */
+    u8          jp_3hit_lifebar;       /* 0 = OFF (1-Hit on ANY ROM), 1 = ON (3-Hit JP Lifebar on ANY ROM) */
+    u8          jp_unlim_cont;         /* 0 = OFF (5 Continues on ANY ROM), 1 = ON (Unlimited JP on ANY ROM) */
+    u8          gameplay_hooks_active; /* 1 when menu-driven rule enforcement is active */
+    u8          cont_hook_returning;   /* Re-entrancy guard for JP 5-continue digit draw */
+    u8          open_client_menu_req;  /* Set to 1 when player selects OPTIONS/SETTINGS on Title Screen */
 };
 
 void genesis_init(Genesis *g);
 void genesis_reset(Genesis *g);
 void genesis_sfx_reinit_from_z80(Genesis *g);
+void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont);
+int  genesis_try_rom_hook(Genesis *g, u32 pc);
 void genesis_set_pad(Genesis *g, int player, u16 buttons);
 void genesis_run_frame(Genesis *g);
 

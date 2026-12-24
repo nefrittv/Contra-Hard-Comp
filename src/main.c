@@ -57,6 +57,8 @@ static void config_defaults(AppConfig *c) {
     c->volume = 85;
     c->audio_mono = 0; /* 0 = Stereo, 1 = Mono */
     c->uninterrupted_gunfire = 1; /* Dedicated uninterrupted shooting SFX ON by default */
+    c->jp_3hit_lifebar = 0; /* 0 = OFF (1-Hit Classic on ANY ROM), 1 = ON (3-Hit JP on ANY ROM) */
+    c->jp_unlim_cont = 0;   /* 0 = OFF (5 Continues on ANY ROM), 1 = ON (Unlimited JP on ANY ROM) */
     c->no_sprite_limit = 1;
     c->show_hud = 1;
     c->save_slot = 0;
@@ -96,6 +98,8 @@ static void config_load(AppConfig *c) {
         else if (strcmp(k, "volume") == 0)      c->volume = atoi(v);
         else if (strcmp(k, "audio_mono") == 0)  c->audio_mono = atoi(v) ? 1 : 0;
         else if (strcmp(k, "gunfire_sfx") == 0) c->uninterrupted_gunfire = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "jp_3hit") == 0)     c->jp_3hit_lifebar = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "jp_unlim_cont") == 0) c->jp_unlim_cont = atoi(v) ? 1 : 0;
         else if (strcmp(k, "no_spr_lim") == 0)  c->no_sprite_limit = atoi(v);
         else if (strcmp(k, "show_hud") == 0)    c->show_hud = atoi(v);
         else if (strcmp(k, "save_slot") == 0)   c->save_slot = atoi(v);
@@ -130,6 +134,8 @@ static void config_save(const AppConfig *c) {
     fprintf(f, "volume=%d\n", c->volume);
     fprintf(f, "audio_mono=%d\n", c->audio_mono);
     fprintf(f, "gunfire_sfx=%d\n", c->uninterrupted_gunfire);
+    fprintf(f, "jp_3hit=%d\n", c->jp_3hit_lifebar);
+    fprintf(f, "jp_unlim_cont=%d\n", c->jp_unlim_cont);
     fprintf(f, "no_spr_lim=%d\n", c->no_sprite_limit);
     fprintf(f, "show_hud=%d\n", c->show_hud);
     fprintf(f, "save_slot=%d\n", c->save_slot);
@@ -251,6 +257,7 @@ static void boot_loaded_rom(u32 now_ms) {
     g_gen.vdp.widescreen_enable = 0;
     g_gen.vdp.no_sprite_limit   = (u8)g_cfg.no_sprite_limit;
     g_gen.uninterrupted_gunfire = (u8)g_cfg.uninterrupted_gunfire;
+    genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont);
 
     g_ui.menu_open = 0;
     g_ui.page = 0;
@@ -340,6 +347,10 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
     switch (act) {
         case UI_ACT_APPLY_VIDEO:
             apply_video_settings();
+            config_save(&g_cfg);
+            break;
+        case UI_ACT_APPLY_GAMEPLAY:
+            genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont);
             config_save(&g_cfg);
             break;
         case UI_ACT_SAVE_CONFIG:
@@ -842,19 +853,38 @@ static int run_headless_test(int num_frames) {
     AppConfig tc1, tc2;
     config_defaults(&tc1);
     tc1.audio_mono = 1;
+    tc1.jp_3hit_lifebar = 1;
+    tc1.jp_unlim_cont = 1;
     tc1.gamepad_layout = GP_LAYOUT_MODERN_ACTION;
     tc1.keys_p1[KB_B] = VK_SPACE;
     config_save(&tc1);
     config_load(&tc2);
-    int cfg_pass = (tc2.audio_mono == 1) && (tc2.gamepad_layout == GP_LAYOUT_MODERN_ACTION) &&
+    int cfg_pass = (tc2.audio_mono == 1) && (tc2.jp_3hit_lifebar == 1) &&
+                   (tc2.jp_unlim_cont == 1) &&
+                   (tc2.gamepad_layout == GP_LAYOUT_MODERN_ACTION) &&
                    (tc2.keys_p1[KB_B] == VK_SPACE);
     if (had_user_ini) {
         config_save(&saved_user_cfg);
     } else {
         remove("Contra Hard Comp.ini");
     }
-    printf("[%s] Config Persistence (Mono/Stereo + Gamepad Layout + Custom Keys): ok=%d\n",
+    printf("[%s] Config Persistence (Audio + Gameplay Mods + Gamepad + Keys): ok=%d\n",
            cfg_pass ? "PASS" : "FAIL", cfg_pass);
+
+    /* 4b. Verify Universal Gameplay Patch Site Detection & Hooks */
+    int patch_det_ok = (g_rom_patches.hp_table_addr != 0u) &&
+                       (g_rom_patches.hp_dmg_op_addr != 0u) &&
+                       (g_rom_patches.hud_hp_draw_addr != 0u) &&
+                       (g_rom_patches.continue_gameover_addr != 0u) &&
+                       (g_rom_patches.draw_num_addr != 0u) &&
+                       (g_rom_patches.continue_sub_addr != 0u || g_rom_patches.jp_continue_enter_addr != 0u) &&
+                       (g_rom_patches.title_enter_opt_addr != 0u);
+    printf("[%s] Universal Patch Sites: hp_tbl=0x%06X dmg=0x%06X hud=0x%06X cont_us=0x%06X jp_cont=0x%06X go=0x%06X num=0x%06X title_opt=0x%06X\n",
+           patch_det_ok ? "PASS" : "FAIL",
+           g_rom_patches.hp_table_addr, g_rom_patches.hp_dmg_op_addr, g_rom_patches.hud_hp_draw_addr,
+           g_rom_patches.continue_sub_addr, g_rom_patches.jp_continue_enter_addr,
+           g_rom_patches.continue_gameover_addr, g_rom_patches.draw_num_addr,
+           g_rom_patches.title_enter_opt_addr);
 
     /* 5. Live Online Room Test */
     Genesis *g_cli = (Genesis *)calloc(1, sizeof(Genesis));
@@ -910,7 +940,7 @@ static int run_headless_test(int num_frames) {
     netplay_shutdown(&np_cli);
     free(g_cli);
     free(g_rc);
-    return (!mismatch && ss_pass && cfg_pass && net_pass && max_lit_px > 1000) ? 0 : 1;
+    return (!mismatch && ss_pass && cfg_pass && patch_det_ok && net_pass && max_lit_px > 1000) ? 0 : 1;
 }
 
 static int run_audio_diag(void) {
@@ -988,7 +1018,7 @@ static void get_exe_dir(char *out, size_t cap) {
     snprintf(out, cap, "%s", full);
 }
 
-static void save_ui_bmp(const char *path, const u32 *px, int w, int h) {
+static void save_ui_bmp_stride(const char *path, const u32 *px, int w, int h, int stride) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
     u32 row_bytes = (u32)(w * 3);
@@ -1014,13 +1044,17 @@ static void save_ui_bmp(const char *path, const u32 *px, int w, int h) {
     u8 zero[4] = {0, 0, 0, 0};
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            u32 c = px[y * w + x];
+            u32 c = px[y * stride + x];
             u8 bgr[3] = { (u8)(c & 0xFFu), (u8)((c >> 8) & 0xFFu), (u8)((c >> 16) & 0xFFu) };
             fwrite(bgr, 1, 3, f);
         }
         if (pad) fwrite(zero, 1, pad, f);
     }
     fclose(f);
+}
+
+static void save_ui_bmp(const char *path, const u32 *px, int w, int h) {
+    save_ui_bmp_stride(path, px, w, h, w);
 }
 
 static int run_dump_launcher_ui(const char *out_dir) {
@@ -1056,12 +1090,178 @@ static int run_dump_launcher_ui(const char *out_dir) {
     return 0;
 }
 
+static void count_hud_hp_tiles(const Genesis *g, int *out_full, int *out_empty) {
+    /* HUD Window / Plane A sits at VRAM 0xB000..0xB7FF; scan top 4 rows (256 words) */
+    int full = 0, empty = 0;
+    for (u32 off = 0xB000u; off < 0xB400u; off += 2u) {
+        u16 w = (u16)(((u16)g->vdp.vram[off] << 8) | g->vdp.vram[off + 1u]);
+        if (w == 0x800Du) full++;
+        else if (w == 0x800Eu) empty++;
+    }
+    *out_full = full;
+    *out_empty = empty;
+}
+
+static int title_vram_has_options_row(const Genesis *g) {
+    /* Plane A is at VRAM 0xC000 (width 64 tiles -> row 24 = offset 24*128 = 0x0C00 -> 0xCC00).
+     * Check columns 14..26 on row 24 for non-zero text tiles (where "OPTIONS" is drawn at (16,24)). */
+    int non_zero = 0;
+    for (u32 col = 14u; col <= 26u; col++) {
+        u32 off = 0xC000u + 24u * 128u + col * 2u;
+        u16 w = (u16)(((u16)g->vdp.vram[off] << 8) | g->vdp.vram[off + 1u]);
+        if ((w & 0x07FFu) != 0u) non_zero++;
+    }
+    return non_zero;
+}
+
+static int run_mods_test(const char *bmp_dir) {
+    printf("=== Gameplay Mods End-to-End Verification ===\n");
+    Genesis *g = (Genesis *)calloc(1, sizeof(Genesis));
+    int all_ok = 1;
+
+    /* 1. Test Title Screen OPTIONS -> redirects cleanly to our PC client ESC menu! */
+    genesis_init(g);
+    genesis_apply_gameplay_mods(g, 0, 0);
+    for (int f = 0; f < 1200; f++) {
+        u16 p1 = (f == 400 || f == 480 || f == 560) ? PAD_START : 0;
+        genesis_set_pad(g, 0, p1);
+        genesis_run_frame(g);
+        if (g->ram[0xA002u] == 0u && g->ram[0xA003u] == 4u &&
+            g->ram[0xA004u] == 0u && g->ram[0xA005u] >= 5u && f > 700) {
+            break;
+        }
+    }
+    int opt_tiles = title_vram_has_options_row(g);
+    /* Move cursor down twice to item 2 (OPTIONS), then press START */
+    for (int step = 0; step < 2; step++) {
+        for (int k = 0; k < 6; k++) {
+            genesis_set_pad(g, 0, (k < 2) ? PAD_DOWN : 0);
+            genesis_run_frame(g);
+        }
+    }
+    int cur_before = ((int)g->ram[0xA00Cu] << 8) | g->ram[0xA00Du];
+    int got_menu_req = 0;
+    for (int k = 0; k < 6; k++) {
+        genesis_set_pad(g, 0, (k < 2) ? PAD_START : 0);
+        genesis_run_frame(g);
+        if (g->open_client_menu_req) { got_menu_req = 1; g->open_client_menu_req = 0; }
+    }
+    u16 mode_after = (u16)(((u16)g->ram[0xA002u] << 8) | g->ram[0xA003u]);
+    u16 idle_after = (u16)(((u16)g->ram[0xA400u] << 8) | g->ram[0xA401u]);
+    int title_ok = (opt_tiles >= 5) && (cur_before == 2) && (got_menu_req == 1) &&
+                   (mode_after == 4u) && (idle_after > 500u);
+    printf("[%s] Title OPTIONS -> Client ESC Menu Redirect: tiles=%d cur=%d req=%d mode=%u idle=%u\n",
+           title_ok ? "PASS" : "FAIL", opt_tiles, cur_before, got_menu_req, mode_after, idle_after);
+    if (!title_ok) all_ok = 0;
+
+    /* 2. Boot into Stage 1 with 3-Hit = OFF (enforced 1-Hit even on JP ROM!), then live-toggle to 3-Hit ON,
+     *    then take real enemy hit and verify HP values + HUD tiles 0x800D (full) & 0x800E (empty)! */
+    genesis_init(g);
+    genesis_apply_gameplay_mods(g, 0, 0); /* 3-Hit OFF + Unlim Continues OFF */
+    int stage_ready_frame = -1;
+    for (int f = 0; f < 4000; f++) {
+        u16 pad = 0;
+        u16 p1_obj = (u16)(((u16)g->ram[0xD700u] << 8) | g->ram[0xD701u]);
+        int in_cutscene = (g->ram[0xA086u] == 2u || g->ram[0xA086u] == 4u);
+        if ((p1_obj == 0u || in_cutscene) && (f % 35 == 10 || f % 35 == 11)) {
+            pad = PAD_START | PAD_B | PAD_C;
+        } else if (p1_obj != 0u && !in_cutscene && stage_ready_frame < 0) {
+            stage_ready_frame = f;
+        }
+        genesis_set_pad(g, 0, pad);
+        genesis_run_frame(g);
+        if (stage_ready_frame >= 0 && f >= stage_ready_frame + 120) {
+            break;
+        }
+    }
+
+    int full_1h = 0, empty_1h = 0;
+    count_hud_hp_tiles(g, &full_1h, &empty_1h);
+    u8 hp_1h = g->ram[0xFA0Du], max_1h = g->ram[0xFA12u];
+    int mode1h_ok = (hp_1h == 1u && max_1h == 1u && full_1h == 0 && empty_1h == 0);
+    printf("[%s] 3-Hit OFF on JP ROM (enforced 1-Hit): hp=%u max=%u hud_full=%d hud_empty=%d\n",
+           mode1h_ok ? "PASS" : "FAIL", hp_1h, max_1h, full_1h, empty_1h);
+    if (!mode1h_ok) all_ok = 0;
+
+    /* Live mid-stage switch: 3-Hit OFF -> ON */
+    genesis_apply_gameplay_mods(g, 1, 0);
+    for (int f = 0; f < 6; f++) { genesis_set_pad(g, 0, 0); genesis_run_frame(g); }
+    int full_3h = 0, empty_3h = 0;
+    count_hud_hp_tiles(g, &full_3h, &empty_3h);
+    u8 hp_3h = g->ram[0xFA0Du], max_3h = g->ram[0xFA12u];
+    int mode3h_ok = (hp_3h == 3u && max_3h == 3u && full_3h == 3 && empty_3h == 0);
+    printf("[%s] Live Toggle -> 3-Hit ON (JP): hp=%u max=%u hud_full=%d hud_empty=%d\n",
+           mode3h_ok ? "PASS" : "FAIL", hp_3h, max_3h, full_3h, empty_3h);
+    if (!mode3h_ok) all_ok = 0;
+
+    /* Advance right into Stage 1 sniper/enemy zone until 1st REAL enemy hit (3->2 HP + i-frames + HUD)! */
+    int hit1_frame = -1;
+    for (int f = 0; f < 900; f++) {
+        u16 p = (f < 360 || (f & 64)) ? PAD_RIGHT : 0;
+        genesis_set_pad(g, 0, p);
+        genesis_run_frame(g);
+        if (g->ram[0xFA0Du] < 3u) { hit1_frame = f; break; }
+    }
+    for (int f = 0; f < 6; f++) { genesis_set_pad(g, 0, 0); genesis_run_frame(g); }
+    int full_hit1 = 0, empty_hit1 = 0;
+    count_hud_hp_tiles(g, &full_hit1, &empty_hit1);
+    u8 hp_hit1 = g->ram[0xFA0Du];
+    u16 inv_hit1 = (u16)(((u16)g->ram[0xD700u + 88u] << 8) | g->ram[0xD700u + 89u]);
+    int hit1_ok = (hit1_frame >= 0 && hp_hit1 == 2u && full_hit1 == 2 && empty_hit1 == 1 && inv_hit1 > 100u);
+    printf("[%s] 3-Hit Real Enemy Hit #1 (Non-lethal + i-frames): frame=%d hp=%u hud_full=%d hud_empty=%d inv=%u\n",
+           hit1_ok ? "PASS" : "FAIL", hit1_frame, hp_hit1, full_hit1, empty_hit1, inv_hit1);
+    if (!hit1_ok) all_ok = 0;
+    if (bmp_dir && bmp_dir[0]) {
+        char p[512]; snprintf(p, sizeof(p), "%s\\stage1_3hit_2of3.bmp", bmp_dir);
+        save_ui_bmp_stride(p, g->vdp.framebuffer, (int)g->vdp.fb_width, (int)g->vdp.fb_height, FB_MAX_W);
+    }
+
+    /* 3a. Verify Unlimited Continues OFF on JP ROM -> decrements $FA44 (6->5->...->0->Game Over!) */
+    int jp_cont_ok = 1;
+    if (g_rom_patches.jp_continue_enter_addr != 0u && g_rom_patches.continue_gameover_addr != 0u) {
+        genesis_apply_gameplay_mods(g, 0, 0); /* Unlimited Continues OFF */
+        bus_write16(g, 0xFFFFFA44u, 2u); /* 1 continue left */
+        g->cont_hook_returning = 0u;
+        g->cpu.a[7] = 0xFFFFFF00u;
+        g->cpu.pc = g_rom_patches.jp_continue_enter_addr;
+        int h1 = genesis_try_rom_hook(g, g_rom_patches.jp_continue_enter_addr);
+        u16 rem1 = bus_read16(g, 0xFFFFFA44u);
+        int drew_num = (h1 == 1 && rem1 == 1u && g->cpu.pc == g_rom_patches.draw_num_addr && g->cont_hook_returning == 1u);
+        int h_ret = genesis_try_rom_hook(g, g_rom_patches.jp_continue_enter_addr);
+        int h2 = genesis_try_rom_hook(g, g_rom_patches.jp_continue_enter_addr);
+        u16 rem2 = bus_read16(g, 0xFFFFFA44u);
+        int hit_go = (h2 == 1 && rem2 == 0u && g->cpu.pc == g_rom_patches.continue_gameover_addr);
+        jp_cont_ok = drew_num && (h_ret == 0) && hit_go;
+        printf("[%s] JP ROM Limited Continues (OFF -> 5 cont + digit + Game Over): drew=%d ret=%d go=%d\n",
+               jp_cont_ok ? "PASS" : "FAIL", drew_num, h_ret == 0, hit_go);
+        if (!jp_cont_ok) all_ok = 0;
+    }
+
+    /* 3b. Verify Unlimited Continues ON on US/Probotector ROM -> skips $FA44 decrement */
+    RomPatches saved_p = g_rom_patches;
+    genesis_apply_gameplay_mods(g, 1, 1); /* Unlimited Continues ON */
+    g_rom_patches.continue_sub_addr    = 0x00C550u;
+    g_rom_patches.continue_skip_target = 0x00C570u;
+    g->cpu.pc = 0x00C550u;
+    int cont_hooked = genesis_try_rom_hook(g, 0x00C550u);
+    int cont_ok = (cont_hooked == 1 && g->cpu.pc == 0x00C570u);
+    g_rom_patches = saved_p;
+    printf("[%s] US/EU Unlimited Continues (ON -> skips limit): hooked=%d pc=0x%06X\n",
+           cont_ok ? "PASS" : "FAIL", cont_hooked, g->cpu.pc);
+    if (!cont_ok) all_ok = 0;
+
+    free(g);
+    return all_ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     char cli_rom_full[512] = "";
     char dump_ui_dir[512] = "";
+    char test_mods_dir[512] = "";
     int  do_headless = 0;
     int  headless_frames = 920;
     int  do_audio_diag = 0;
+    int  do_test_mods = 0;
 
     GetCurrentDirectoryA((DWORD)sizeof(g_orig_cwd), g_orig_cwd);
     get_exe_dir(g_exe_dir, sizeof(g_exe_dir));
@@ -1069,6 +1269,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--audio-diag") == 0) {
             do_audio_diag = 1;
+        } else if (strcmp(argv[i], "--test-mods") == 0) {
+            do_test_mods = 1;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                snprintf(test_mods_dir, sizeof(test_mods_dir), "%s", argv[++i]);
+            }
         } else if (strcmp(argv[i], "--dump-launcher") == 0 && i + 1 < argc) {
             snprintf(dump_ui_dir, sizeof(dump_ui_dir), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--headless-test") == 0) {
@@ -1091,7 +1296,7 @@ int main(int argc, char **argv) {
     /* Keep Contra Hard Comp.ini and saves/ neatly next to Contra Hard Comp.exe */
     SetCurrentDirectoryA(g_exe_dir);
 
-    if (do_headless || do_audio_diag) {
+    if (do_headless || do_audio_diag || do_test_mods) {
         char err[256] = "";
         int loaded = 0;
         if (cli_rom_full[0]) {
@@ -1107,6 +1312,7 @@ int main(int argc, char **argv) {
         }
         printf("[ROM] Loaded: %s (%u bytes) -> %s\n", g_rom_loaded_path, g_rom_size, g_rom_title_info);
         if (do_audio_diag) return run_audio_diag();
+        if (do_test_mods) return run_mods_test(test_mods_dir);
         int rc = run_headless_test(headless_frames);
         /* Also test Cartridge Eject -> Empty -> Re-Insert lifecycle */
         char saved_path[512];
@@ -1209,6 +1415,13 @@ int main(int argc, char **argv) {
                     genesis_set_pad(&g_gen, 1, out_p2);
                     genesis_run_frame(&g_gen);
                     audio_submit(g_gen.audio_buf, g_gen.audio_samples_ready, g_cfg.volume, g_cfg.audio_mono);
+                    if (g_gen.open_client_menu_req) {
+                        g_gen.open_client_menu_req = 0;
+                        g_ui.menu_open = 1;
+                        g_ui.page = 0;
+                        g_ui.cursor = 0;
+                        g_ui.rebinding_idx = -1;
+                    }
                 }
             }
         }
