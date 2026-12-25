@@ -797,7 +797,7 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
             case GI_EXIT:       return (dir == 0) ? UI_ACT_EXIT_GAME : UI_ACT_NONE;
         }
     } else if (ui->tab == TAB_GAMEPLAY) {
-        if (host_locked && ui->cursor != PI_SPRITE_LIMIT) return UI_ACT_NONE;
+        if (host_locked) return UI_ACT_NONE;
         switch (ui->cursor) {
             case PI_LIFE_MODE:    cfg->jp_3hit_lifebar ^= 1; return UI_ACT_APPLY_GAMEPLAY;
             case PI_UNLIM_CONT:   cfg->jp_unlim_cont ^= 1; return UI_ACT_APPLY_GAMEPLAY;
@@ -1193,7 +1193,7 @@ static void get_launcher_help(int idx, int slot_hover, const char **l1, const ch
 static void get_tab_help(const UIState *ui, const Netplay *np, int rom_loaded, const char **tag, const char **l1, const char **l2) {
     *tag = "INFO";
     if (is_net_client_locked(np) &&
-        ((ui->tab == TAB_GAMEPLAY && ui->cursor != PI_SPRITE_LIMIT) || ui->tab == TAB_FUN)) {
+        (ui->tab == TAB_GAMEPLAY || ui->tab == TAB_FUN)) {
         *tag = "LOCKED BY HOST (NETPLAY)";
         *l1 = "Host controls all session rules during online/LAN co-op.";
         *l2 = "Your local settings restore automatically after disconnect.";
@@ -1670,14 +1670,15 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
                 snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "%d [HOST]", hr->starting_lives ? hr->starting_lives : 3);
                 snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "%s [HOST]", hr->same_char_2p ? "ON (ALLOW)" : "OFF (UNIQUE)");
                 snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "%s [HOST]", hr->skip_cutscenes ? "ON (START/B/C)" : "OFF (ORIGINAL)");
+                snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "%s [HOST]", hr->no_sprite_limit ? "ON" : "OFF");
             } else {
                 snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "SYNCING... [HOST]");
                 snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "SYNCING... [HOST]");
                 snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "SYNCING... [HOST]");
                 snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "SYNCING... [HOST]");
                 snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "SYNCING... [HOST]");
+                snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "SYNCING... [HOST]");
             }
-            snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "< %s >", cfg->no_sprite_limit ? "ON" : "OFF");
         } else {
             snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "< %s >", cfg->jp_3hit_lifebar ? "3-HIT (JP)" : "1-HIT (CLASSIC)");
             snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "< %s >", cfg->jp_unlim_cont ? "UNLIMITED (JP)" : "5 LIMITED");
@@ -1747,7 +1748,7 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
             fill_rect(fb, 26, ry, 3, row_h - 3, 0xFFE83024u);
             fill_rect(fb, 29, ry, 1, row_h - 3, 0xFFFFB830u);
         }
-        int locked = (host_locked && ((ui->tab == TAB_GAMEPLAY && i != PI_SPRITE_LIMIT) || ui->tab == TAB_FUN)) ||
+        int locked = (host_locked && (ui->tab == TAB_GAMEPLAY || ui->tab == TAB_FUN)) ||
                      (ui->tab == TAB_FUN && i == FI_COLOURED_TWINS && !cfg->same_char_2p);
         int ty = ry + (row_h - 11) / 2;
         draw_text(fb, 40, ty, lbl[i], locked ? 0xFF6C7D94u : (sel ? 0xFFFFFFFFu : 0xFFBCCADCu));

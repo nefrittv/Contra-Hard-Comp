@@ -18,6 +18,16 @@ char       g_rom_loaded_path[512] = "";
 char        g_rom_title_info[128] = "";
 RomPatches  g_rom_patches;
 RomUiAssets g_rom_ui_assets;
+u8          g_recomp_hook_guard[(RECOMP_LUT_MAX_SIZE >> 7) + 1];
+
+static void mark_hook_guard(u32 addr) {
+    if (addr == 0u || addr >= RECOMP_LUT_MAX_SIZE) return;
+    u32 b0 = (addr >= 128u) ? ((addr - 128u) >> 7) : 0u;
+    u32 b1 = addr >> 7;
+    for (u32 b = b0; b <= b1; b++) {
+        g_recomp_hook_guard[b] = 1u;
+    }
+}
 
 static u32 s_rom_crc_tab[256];
 static int s_rom_crc_ready = 0;
@@ -655,6 +665,62 @@ static void rom_detect_patches(const u8 *rom, u32 sz, RomPatches *out) {
             break;
         }
     }
+
+    /* 17. 68000 Sprite Builder 80-sprite cap (anti-flicker extended SAT):
+     *     2C7C 0000 0050  7E00  1E38 A085  (movea.l #80,a6; moveq #0,d7; move.b $A085.w,d7)
+     *     followed within 0x200 bytes by 3x BE4E 6400 <disp> (cmp.w a6,d7; bcc.w end)
+     */
+    for (u32 a = 0x000200u; a + 12u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x2C7Cu && rom_be16(rom + a + 2u) == 0x0000u &&
+            rom_be16(rom + a + 4u) == 0x0050u && rom_be16(rom + a + 6u) == 0x7E00u &&
+            rom_be16(rom + a + 8u) == 0x1E38u && rom_be16(rom + a + 10u) == 0xA085u) {
+            out->spr_builder_init_addr = a;
+            int sc = 0;
+            u32 limit = (a + 0x200u < sz - 6u) ? (a + 0x200u) : (sz - 6u);
+            for (u32 q = a + 12u; q < limit && sc < 3; q += 2u) {
+                if (rom_be16(rom + q) == 0xBE4Eu && rom_be16(rom + q + 2u) == 0x6400u) {
+                    out->spr_limit_cmp_addrs[sc++] = q;
+                    s16 disp = (s16)rom_be16(rom + q + 4u);
+                    u32 tgt = (u32)((s32)(q + 4u) + (s32)disp);
+                    if (tgt + 6u <= sz &&
+                        rom_be16(rom + tgt) == 0x422Au &&
+                        rom_be16(rom + tgt + 2u) == 0xFFFBu &&
+                        rom_be16(rom + tgt + 4u) == 0x4E75u) {
+                        out->spr_builder_end_addr = tgt;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    /* Populate recompiler hook-guard bitmap so no recompiled block bypasses any runtime hook! */
+    memset(g_recomp_hook_guard, 0, sizeof(g_recomp_hook_guard));
+    mark_hook_guard(out->hp_dmg_op_addr);
+    mark_hook_guard(out->hud_hp_draw_addr);
+    mark_hook_guard(out->continue_sub_addr);
+    mark_hook_guard(out->jp_continue_enter_addr);
+    mark_hook_guard(out->continue_gameover_addr);
+    mark_hook_guard(out->title_enter_opt_addr);
+    mark_hook_guard(out->copyright_wait_addr);
+    mark_hook_guard(out->text_skip_addr);
+    mark_hook_guard(out->same_char_init_addr);
+    mark_hook_guard(out->same_char_left_addr);
+    mark_hook_guard(out->same_char_right_addr);
+    mark_hook_guard(out->same_char_join_addr);
+    mark_hook_guard(out->lives_load_addr);
+    if (out->title_1p_start_addr != 0u) {
+        mark_hook_guard(out->title_1p_start_addr);
+        mark_hook_guard(out->title_1p_start_addr + 8u);
+    }
+    mark_hook_guard(out->title_2p_start_addr);
+    mark_hook_guard(out->weapon_dispatch_addr);
+    for (int i = 0; i < 4; i++) mark_hook_guard(out->weapon_rate_addrs[i]);
+    for (int i = 0; i < 4; i++) mark_hook_guard(out->weapon_slot_cmp_addrs[i]);
+    mark_hook_guard(out->pivot_setup_addr);
+    mark_hook_guard(out->spr_builder_init_addr);
+    for (int i = 0; i < 3; i++) mark_hook_guard(out->spr_limit_cmp_addrs[i]);
+    mark_hook_guard(out->spr_builder_end_addr);
 }
 
 /*

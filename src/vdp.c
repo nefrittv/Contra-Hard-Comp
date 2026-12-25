@@ -155,6 +155,27 @@ void vdp_rebuild_cram_lut(VDP *v) {
     }
 }
 
+#define VDP_MAX_EXT_SPRITES 176
+typedef struct ExtSprEntry {
+    u16 w0, w1, w2, w3;
+} ExtSprEntry;
+static ExtSprEntry s_ext_sprs[VDP_MAX_EXT_SPRITES];
+static int         s_ext_spr_count = 0;
+
+void vdp_ext_sprites_clear(void) {
+    s_ext_spr_count = 0;
+}
+
+void vdp_ext_sprites_push(u16 w0, u16 w1, u16 w2, u16 w3) {
+    if (s_ext_spr_count < VDP_MAX_EXT_SPRITES) {
+        s_ext_sprs[s_ext_spr_count].w0 = w0;
+        s_ext_sprs[s_ext_spr_count].w1 = w1;
+        s_ext_sprs[s_ext_spr_count].w2 = w2;
+        s_ext_sprs[s_ext_spr_count].w3 = w3;
+        s_ext_spr_count++;
+    }
+}
+
 void vdp_reset(VDP *v) {
     u8 ws = v->widescreen_enable;
     u8 nsl = v->no_sprite_limit;
@@ -164,6 +185,7 @@ void vdp_reset(VDP *v) {
     v->status = 0x3600u; /* FIFO empty */
     v->fb_width = 320;
     v->fb_height = 224;
+    vdp_ext_sprites_clear();
     vdp_rebuild_cram_lut(v);
 }
 
@@ -637,13 +659,13 @@ static int vdp_render_scanline_hd(VDP *v, int line) {
 
     const u32 sat_base = ((u32)(v->regs[5] & (h40 ? 0x7Eu : 0x7Fu))) << 9;
     const int max_sprites = h40 ? 80 : 64;
-    const int max_per_line = v->no_sprite_limit ? max_sprites : (h40 ? 20 : 16);
-    const int max_pixels = v->no_sprite_limit ? 2048 : (h40 ? 320 : 256);
+    const int max_per_line = v->no_sprite_limit ? 256 : (h40 ? 20 : 16);
+    const int max_pixels = v->no_sprite_limit ? 4096 : (h40 ? 320 : 256);
     const int hd_pw_mask = (pw_px << sh) - 1;
     const int p2_pal = (s_p2_recolor_probo && s_p2_recolor_char == 0) ? 0x10 : 0x00;
 
     /* Pre-collect visible sprites for this Genesis scanline ONCE (instead of sc times!) */
-    LineSpr line_sprs[80];
+    LineSpr line_sprs[256];
     int line_spr_cnt = 0;
     {
         int spr_idx = 0;
@@ -693,6 +715,47 @@ static int vdp_render_scanline_hd(VDP *v, int line) {
             visited++;
             if (next_link == 0 || next_link >= max_sprites) break;
             spr_idx = next_link;
+        }
+        /* Append overflow sprites captured from 68000 sprite builder (#80..#255) */
+        if (v->no_sprite_limit && s_ext_spr_count > 0) {
+            for (int ei = 0; ei < s_ext_spr_count && line_spr_cnt < max_per_line; ei++) {
+                u16 w0 = s_ext_sprs[ei].w0;
+                u16 w1 = s_ext_sprs[ei].w1;
+                u16 w2 = s_ext_sprs[ei].w2;
+                u16 w3 = s_ext_sprs[ei].w3;
+
+                int sy = (w0 & 0x03FF) - 128;
+                int sh_cells = ((w1 >> 8) & 3) + 1;
+                int sw_cells = ((w1 >> 10) & 3) + 1;
+                int spr_h = sh_cells * 8;
+                int spr_w = sw_cells * 8;
+
+                if (line >= sy && line < sy + spr_h) {
+                    int raw_x = w3 & 0x01FF;
+                    if (raw_x == 0) {
+                        if (non_zero_x_seen) mask_active = 1;
+                    } else {
+                        non_zero_x_seen = 1;
+                    }
+                    if (!mask_active) {
+                        int vflip = (w2 & 0x1000u) != 0;
+                        int ly = line - sy;
+                        if (vflip) ly = spr_h - 1 - ly;
+                        LineSpr *ls = &line_sprs[line_spr_cnt++];
+                        ls->sx = (s16)(raw_x - 128);
+                        ls->spr_w = (s16)spr_w;
+                        ls->base_tile = (u16)(w2 & 0x07FFu);
+                        ls->spr_hi = (u8)((w2 & 0x8000u) ? 1 : 0);
+                        ls->pal = (u8)((w2 >> 9) & 0x30u);
+                        ls->pal_line = (u8)((ls->pal >> 4) & 3);
+                        ls->hflip = (u8)((w2 & 0x0800u) != 0);
+                        ls->sh_cells = (u8)sh_cells;
+                        ls->cell_y = (u8)(ly >> 3);
+                        ls->fine_y = (u8)(ly & 7);
+                        ls->_pad = (u8)vflip;
+                    }
+                }
+            }
         }
     }
 
@@ -1155,8 +1218,8 @@ static void vdp_render_scanline_1x(VDP *v, int line) {
     /* ===== Sprite Rendering ===== */
     u32 sat_base = ((u32)(v->regs[5] & (h40 ? 0x7Eu : 0x7Fu))) << 9;
     int max_sprites = h40 ? 80 : 64;
-    int max_per_line = v->no_sprite_limit ? max_sprites : (h40 ? 20 : 16);
-    int max_pixels = v->no_sprite_limit ? 2048 : (h40 ? 320 : 256);
+    int max_per_line = v->no_sprite_limit ? 256 : (h40 ? 20 : 16);
+    int max_pixels = v->no_sprite_limit ? 4096 : (h40 ? 320 : 256);
 
     u8 spr_drawn[FB_MAX_W];
     memset(spr_drawn, 0, (size_t)fb_w);
@@ -1272,6 +1335,98 @@ static void vdp_render_scanline_1x(VDP *v, int line) {
         visited++;
         if (next_link == 0 || next_link >= max_sprites) break;
         spr_idx = next_link;
+    }
+
+    /* Render overflow sprites captured from 68000 sprite builder (#80..#255) */
+    if (v->no_sprite_limit && s_ext_spr_count > 0) {
+        for (int ei = 0; ei < s_ext_spr_count; ei++) {
+            u16 w0 = s_ext_sprs[ei].w0;
+            u16 w1 = s_ext_sprs[ei].w1;
+            u16 w2 = s_ext_sprs[ei].w2;
+            u16 w3 = s_ext_sprs[ei].w3;
+
+            int sy = (w0 & 0x03FF) - 128;
+            int sh_cells = ((w1 >> 8) & 3) + 1;
+            int sw_cells = ((w1 >> 10) & 3) + 1;
+            int spr_h = sh_cells * 8;
+            int spr_w = sw_cells * 8;
+
+            if (line >= sy && line < sy + spr_h) {
+                if (line_sprites >= max_per_line) {
+                    v->status |= 0x0040u;
+                    break;
+                }
+                line_sprites++;
+
+                int raw_x = w3 & 0x01FF;
+                if (raw_x == 0) {
+                    if (non_zero_x_seen) mask_active = 1;
+                } else {
+                    non_zero_x_seen = 1;
+                }
+
+                if (!mask_active && line_pixels < max_pixels) {
+                    int sx = raw_x - 128;
+                    int spr_hi = (w2 & 0x8000u) ? 1 : 0;
+                    int pal = (w2 >> 9) & 0x30;
+                    int vflip = (w2 & 0x1000u) != 0;
+                    int hflip = (w2 & 0x0800u) != 0;
+                    int base_tile = w2 & 0x07FF;
+
+                    int ly = line - sy;
+                    if (vflip) ly = spr_h - 1 - ly;
+                    int cell_y = ly >> 3;
+                    int fine_y = ly & 7;
+
+                    for (int px = 0; px < spr_w; px++) {
+                        line_pixels++;
+                        if (line_pixels > max_pixels) break;
+
+                        int gx = sx + px;
+                        int fx = gx + side_pad;
+                        if (fx < 0 || fx >= fb_w) continue;
+                        if (!extend_ws && (gx < 0 || gx >= std_w)) continue;
+
+                        int lx = hflip ? (spr_w - 1 - px) : px;
+                        int cell_x = lx >> 3;
+                        int fine_x = lx & 7;
+                        int tile = (base_tile + cell_x * sh_cells + cell_y) & 0x07FF;
+                        if (texpack_is_dump_enabled()) {
+                            (void)texpack_lookup_and_dump(v->vram, v->cram_rgb[1], tile, (pal >> 4) & 3);
+                        }
+                        u32 taddr = ((u32)tile << 5) + ((u32)fine_y << 2) + ((u32)fine_x >> 1);
+                        u8 b = v->vram[taddr & 0xFFFFu];
+                        u8 cidx = (fine_x & 1) ? (b & 0x0Fu) : (b >> 4);
+                        if (cidx == 0) continue;
+
+                        if (spr_drawn[fx]) {
+                            v->status |= 0x0020u;
+                            continue;
+                        }
+                        spr_drawn[fx] = 1;
+
+                        u8 full_col = (u8)(pal | cidx);
+                        if (sh_mode && full_col == 0x3Eu) {
+                            if (pix_sh[fx] < 2) pix_sh[fx]++;
+                            continue;
+                        }
+                        if (sh_mode && full_col == 0x3Fu) {
+                            if (pix_sh[fx] > 0) pix_sh[fx]--;
+                            continue;
+                        }
+
+                        if (spr_hi || pix_prio[fx] < 3) {
+                            pix_col[fx] = full_col;
+                            int p2_pal = (s_p2_recolor_probo && s_p2_recolor_char == 0) ? 0x10 : 0x00;
+                            pix_p2[fx] = (s_p2_recolor_active && pal == p2_pal && tile >= 0x030 && tile < 0x050) ? 1u : 0u;
+                            if (sh_mode && (cidx == 14 || spr_hi)) {
+                                pix_sh[fx] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /* Convert palette indices to XRGB8888 output pixels */

@@ -773,6 +773,7 @@ void netplay_apply_host_rules_to_genesis(const Netplay *np, Genesis *g) {
     genesis_apply_gameplay_mods(g, r->jp_3hit_lifebar, r->jp_unlim_cont,
                                 r->starting_lives ? r->starting_lives : 3,
                                 r->same_char_2p, r->skip_cutscenes);
+    g->vdp.no_sprite_limit = r->no_sprite_limit ? 1u : 0u;
     genesis_apply_fun_mods(g, r->gunslinger_mode, r->coloured_twins);
     g->gunslinger_rolled = r->gunslinger_rolled ? 1u : 0u;
     memcpy(g->gunslinger_map, r->gunslinger_map, sizeof(g->gunslinger_map));
@@ -790,6 +791,7 @@ void netplay_send_rules(Netplay *np, const Genesis *g) {
     pkt.rules.starting_lives    = g->starting_lives ? g->starting_lives : 3u;
     pkt.rules.same_char_2p      = g->same_char_2p ? 1u : 0u;
     pkt.rules.skip_cutscenes    = g->skip_cutscenes ? 1u : 0u;
+    pkt.rules.no_sprite_limit   = g->vdp.no_sprite_limit ? 1u : 0u;
     pkt.rules.gunslinger_mode   = g->gunslinger_mode ? 1u : 0u;
     pkt.rules.coloured_twins    = g->coloured_twins ? 1u : 0u;
     pkt.rules.gunslinger_rolled = g->gunslinger_rolled ? 1u : 0u;

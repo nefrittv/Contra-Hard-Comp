@@ -416,6 +416,7 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
     switch (act) {
         case UI_ACT_APPLY_VIDEO:
             apply_video_settings();
+            if (g_net.role == NET_HOST && g_net.state != NET_STATE_IDLE) netplay_send_rules(&g_net, &g_gen);
             config_save(&g_cfg);
             break;
         case UI_ACT_APPLY_GAMEPLAY:
@@ -1126,14 +1127,17 @@ static int run_headless_test(int num_frames) {
            g_rom_patches.same_char_right_addr, g_rom_patches.same_char_join_addr,
            g_rom_patches.lives_load_addr,
            g_rom_patches.title_1p_start_addr, g_rom_patches.title_2p_start_addr);
-    printf("[INFO] FUN Patch Sites: wpn_disp=0x%06X wpn_rates=[0x%06X,0x%06X,0x%06X,0x%06X] hud_p2=0x%06X hud_gfx=0x%06X cmps=[0x%06X,0x%06X,0x%06X,0x%06X]\n",
+    printf("[INFO] FUN Patch Sites: wpn_disp=0x%06X wpn_rates=[0x%06X,0x%06X,0x%06X,0x%06X] hud_p2=0x%06X hud_gfx=0x%06X cmps=[0x%06X,0x%06X,0x%06X,0x%06X] spr=[0x%06X,0x%06X,0x%06X,0x%06X,0x%06X]\n",
            g_rom_patches.weapon_dispatch_addr,
            g_rom_patches.weapon_rate_addrs[0], g_rom_patches.weapon_rate_addrs[1],
            g_rom_patches.weapon_rate_addrs[2], g_rom_patches.weapon_rate_addrs[3],
            g_rom_patches.hud_p2_check_addr,
            g_rom_patches.char_hud_gfx_addr,
            g_rom_patches.weapon_slot_cmp_addrs[0], g_rom_patches.weapon_slot_cmp_addrs[1],
-           g_rom_patches.weapon_slot_cmp_addrs[2], g_rom_patches.weapon_slot_cmp_addrs[3]);
+           g_rom_patches.weapon_slot_cmp_addrs[2], g_rom_patches.weapon_slot_cmp_addrs[3],
+           g_rom_patches.spr_builder_init_addr,
+           g_rom_patches.spr_limit_cmp_addrs[0], g_rom_patches.spr_limit_cmp_addrs[1],
+           g_rom_patches.spr_limit_cmp_addrs[2], g_rom_patches.spr_builder_end_addr);
 
     /* 5. Live Online Room Test */
     Genesis *g_cli = (Genesis *)calloc(1, sizeof(Genesis));
@@ -2234,12 +2238,15 @@ int main(int argc, char **argv) {
         u32 now_ms = timeGetTime();
         poll_gamepad_menu(now_ms);
         if (rom_is_loaded()) {
+            g_gen.is_net_client = (g_net.role == NET_CLIENT) ? 1u : 0u;
             netplay_poll(&g_net, &g_gen, now_ms);
+            g_gen.is_net_client = (g_net.role == NET_CLIENT) ? 1u : 0u;
             if (g_net.rules_updated_toast) {
                 g_net.rules_updated_toast = 0;
                 ui_toast(&g_ui, now_ms, "HOST SESSION RULES APPLIED");
             }
             if (prev_net_role == NET_CLIENT && g_net.role == NET_OFF) {
+                g_gen.vdp.no_sprite_limit = (u8)g_cfg.no_sprite_limit;
                 genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
                                             g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
                 genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);

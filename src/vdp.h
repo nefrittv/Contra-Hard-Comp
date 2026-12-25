@@ -55,6 +55,10 @@ void vdp_render_scanline(VDP *v, int line);
 void vdp_update_irq(Genesis *g);
 void vdp_set_p2_recolor(int active, int char_id, int is_probotector);
 
+/* Extended anti-flicker sprite buffer (sprites #80..#255, kept outside struct VDP to preserve .ksv saves) */
+void vdp_ext_sprites_clear(void);
+void vdp_ext_sprites_push(u16 w0, u16 w1, u16 w2, u16 w3);
+
 /* External HD Texture Pack & Subpixel Raster Smoothing controls (kept outside struct VDP to preserve .ksv saves) */
 void       vdp_set_smooth_raster(int enabled);
 int        vdp_get_hd_scale(void);

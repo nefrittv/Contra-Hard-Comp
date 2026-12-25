@@ -1,5 +1,6 @@
 #include "genesis.h"
 #include "m68k_ops.h"
+#include "rom_loader.h"
 
 void m68k_set_sr(M68K *c, u16 new_sr) {
     u16 masked = (u16)(new_sr & SR_VALID_MASK);
@@ -848,7 +849,8 @@ void m68k_run(Genesis *g, int target_cycles) {
         if (g->gameplay_hooks_active && genesis_try_rom_hook(g, pc)) {
             continue;
         }
-        if (c->use_recomp && g_rom_recomp_match && pc < RECOMP_LUT_MAX_SIZE && (pc & 1u) == 0) {
+        if (c->use_recomp && g_rom_recomp_match && pc < RECOMP_LUT_MAX_SIZE && (pc & 1u) == 0 &&
+            !(g->gameplay_hooks_active && g_recomp_hook_guard[pc >> 7])) {
             m68k_recomp_fn fn = g_recomp_lut[pc >> 1];
             if (fn) {
                 fn(g);

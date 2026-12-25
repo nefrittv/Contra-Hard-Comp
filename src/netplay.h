@@ -42,6 +42,7 @@ typedef struct NetSessionRules {
     u8 starting_lives;
     u8 same_char_2p;
     u8 skip_cutscenes;
+    u8 no_sprite_limit;
     u8 gunslinger_mode;
     u8 coloured_twins;
     u8 gunslinger_rolled;

@@ -31,6 +31,9 @@ typedef struct RomPatches {
     u32 char_hud_gfx_addr;      /* Uncompressed 4-character portrait+weapon icon 4bpp sheet (0x00124000) */
     u32 weapon_slot_cmp_addrs[4]; /* cmpi.b #3/#4, 0x0E(An) tethered/charge weapon slot checks */
     u32 pivot_setup_addr;       /* Player pose pivot/radius loader: 135A 0044 135A 0045 135A 007E */
+    u32 spr_builder_init_addr;  /* MOVEA.L #80,A6; MOVEQ #0,D7; MOVE.B $A085,D7 (0x00551E US) */
+    u32 spr_limit_cmp_addrs[3]; /* 3x CMP.W A6,D7; BCC.W end (0x0055BC, 0x005620, 0x0056C2 US) */
+    u32 spr_builder_end_addr;   /* CLR.B -5(A2); RTS (0x0055D4 US) */
 } RomPatches;
 
 /* Runtime-extracted 4bpp UI assets from the user's loaded ROM (zero copyrighted bytes in .exe) */
@@ -51,6 +54,7 @@ extern char        g_rom_loaded_path[512];
 extern char        g_rom_title_info[128];
 extern RomPatches  g_rom_patches;
 extern RomUiAssets g_rom_ui_assets;
+extern u8          g_recomp_hook_guard[(RECOMP_LUT_MAX_SIZE >> 7) + 1];
 
 /* Returns 1 if a valid ROM cartridge is currently inserted */
 int rom_is_loaded(void);

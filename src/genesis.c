@@ -122,6 +122,9 @@ void genesis_reset(Genesis *g) {
     g->coloured_twins = ctw;
     g->gunslinger_rolled = 0;
     memset(g->gunslinger_map, 0, sizeof(g->gunslinger_map));
+    g->sat_slot79_saved = 0;
+    memset(g->sat_slot79, 0, sizeof(g->sat_slot79));
+    vdp_ext_sprites_clear();
     g->tmss_locked = 0;
     g->frame_count = 0;
     g->audio_acc = 0.0;
@@ -267,6 +270,7 @@ static void enqueue_hud_hp_refresh(Genesis *g, int player, u8 cur_hp, u8 max_hp)
 }
 
 static void genesis_roll_gunslinger(Genesis *g) {
+    if (g->is_net_client) return; /* Netplay Client always uses Host's authoritative weapon map! */
     static u32 s_roll_seq = 0x13579BDFu;
     u8 pool[16];
     for (u8 i = 0; i < 16u; i++) pool[i] = i;
@@ -291,12 +295,26 @@ static void genesis_roll_gunslinger(Genesis *g) {
 }
 
 void genesis_apply_fun_mods(Genesis *g, int gunslinger_mode, int coloured_twins) {
+    u8 prev_gs = g->gunslinger_mode;
     u8 new_gs = (u8)(gunslinger_mode ? 1 : 0);
-    if (new_gs && (!g->gunslinger_mode || !g->gunslinger_rolled)) {
+    if (new_gs && (!prev_gs || !g->gunslinger_rolled)) {
         genesis_roll_gunslinger(g);
     }
     g->gunslinger_mode = new_gs;
     g->coloured_twins  = (u8)(coloured_twins ? 1 : 0);
+
+    /* Restore native HUD weapon icons immediately when turning Gunslinger OFF */
+    if (prev_gs && !new_gs && g_rom_patches.char_hud_gfx_addr != 0u &&
+        g_rom_patches.char_hud_gfx_addr + 0x1000u <= g_rom_size) {
+        u32 gfx_base = g_rom_patches.char_hud_gfx_addr;
+        for (int p = 0; p < 2; p++) {
+            if ((g->ram[0xA081u] & (1u << p)) == 0u) continue;
+            u32 c = (u32)(g->ram[p == 0 ? 0xFA15u : 0xFA35u] & 3u);
+            u32 vram_icon_base = (p == 0) ? 0x0C00u : 0x1000u;
+            u32 src = gfx_base + c * 0x400u + 0x200u;
+            memcpy(&g->vdp.vram[vram_icon_base], &g_rom_data[src], 0x200u);
+        }
+    }
 }
 
 void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont,
@@ -666,6 +684,69 @@ int genesis_try_rom_hook(Genesis *g, u32 pc) {
             c->total_cycles += 36ull;
             return 1;
         }
+    }
+
+    /* 14a. 68000 Sprite Builder entry: clear extended anti-flicker sprite buffer */
+    if (g_rom_patches.spr_builder_init_addr != 0u && pc == g_rom_patches.spr_builder_init_addr) {
+        vdp_ext_sprites_clear();
+        g->sat_slot79_saved = 0u;
+        return 0; /* Run original MOVEA.L #80,A6 */
+    }
+
+    /* 14b. 68000 Sprite Builder 80-sprite cap (capture sprites #80..#255 into extended VDP buffer!) */
+    if (g->vdp.no_sprite_limit) {
+        for (int i = 0; i < 3; i++) {
+            if (g_rom_patches.spr_limit_cmp_addrs[i] != 0u && pc == g_rom_patches.spr_limit_cmp_addrs[i]) {
+                u16 d7 = (u16)(c->d[7] & 0xFFFFu);
+                if (d7 < 79u) return 0;
+                if (d7 == 79u) {
+                    u32 slot = (c->a[2] - 8u) & 0xFFFFu; /* $F9F8..$F9FF (sprite #79) */
+                    g->ram[(slot + 3u) & 0xFFFFu] = 0u;  /* Terminate hardware SAT cleanly at #79 */
+                    memcpy(g->sat_slot79, &g->ram[slot], 8u);
+                    g->sat_slot79_saved = 1u;
+                    c->a[2] -= 8u; /* Reuse $F9F8..$F9FF as scratch so $FA00 player RAM is NEVER overwritten! */
+                    c->pc = pc + 6u;
+                    c->cycles -= 14;
+                    c->total_cycles += 14ull;
+                    return 1;
+                }
+                if (d7 < 255u) {
+                    u32 slot = (c->a[2] - 8u) & 0xFFFFu; /* $F9F8..$F9FF scratch slot */
+                    u16 w0 = (u16)(((u16)g->ram[slot] << 8) | g->ram[(slot + 1u) & 0xFFFFu]);
+                    u16 w1 = (u16)(((u16)g->ram[(slot + 2u) & 0xFFFFu] << 8) | g->ram[(slot + 3u) & 0xFFFFu]);
+                    u16 w2 = (u16)(((u16)g->ram[(slot + 4u) & 0xFFFFu] << 8) | g->ram[(slot + 5u) & 0xFFFFu]);
+                    u16 w3 = (u16)(((u16)g->ram[(slot + 6u) & 0xFFFFu] << 8) | g->ram[(slot + 7u) & 0xFFFFu]);
+                    vdp_ext_sprites_push(w0, w1, w2, w3);
+                    memcpy(&g->ram[slot], g->sat_slot79, 8u);
+                    c->a[2] -= 8u;
+                    c->pc = pc + 6u;
+                    c->cycles -= 14;
+                    c->total_cycles += 14ull;
+                    return 1;
+                }
+                if (g_rom_patches.spr_builder_end_addr != 0u) {
+                    u32 slot = (c->a[2] - 8u) & 0xFFFFu;
+                    memcpy(&g->ram[slot], g->sat_slot79, 8u);
+                    c->a[2] -= 8u;
+                    c->pc = g_rom_patches.spr_builder_end_addr;
+                    c->cycles -= 14;
+                    c->total_cycles += 14ull;
+                    return 1;
+                }
+                return 0;
+            }
+        }
+    }
+
+    /* 14c. 68000 Sprite Builder end: skip CLR.B -5(A2) when overflow captured so sprite #78's link stays intact! */
+    if (g->sat_slot79_saved && g_rom_patches.spr_builder_end_addr != 0u &&
+        pc == g_rom_patches.spr_builder_end_addr) {
+        g->sat_slot79_saved = 0u;
+        c->pc = bus_read32(g, c->a[7]);
+        c->a[7] += 4u;
+        c->cycles -= 16;
+        c->total_cycles += 16ull;
+        return 1;
     }
 
     return 0;

@@ -92,6 +92,9 @@ struct Genesis {
     u8          coloured_twins;        /* 1 = Recolor P2 when 2P Same Char is ON and both pick same char */
     u8          gunslinger_rolled;     /* 1 once weapon map has been shuffled for current run */
     u8          gunslinger_map[2][4];  /* [player 0..1][slot 0..3] -> weapon ID 0..15 (char*4 + wpn) */
+    u8          is_net_client;         /* 1 when connected as Netplay Client (do not roll local RNG) */
+    u8          sat_slot79_saved;      /* 1 while capturing overflow sprites #80..#255 */
+    u8          sat_slot79[8];         /* Saved hardware sprite #79 ($F9F8..$F9FF) */
 };
 
 void genesis_init(Genesis *g);
