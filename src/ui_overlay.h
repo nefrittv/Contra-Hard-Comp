@@ -22,6 +22,35 @@ enum KeyBindIdx {
     KB_MODE
 };
 
+enum MenuTab {
+    TAB_GAME = 0,
+    TAB_GAMEPLAY,
+    TAB_VIDEO_AUDIO,
+    TAB_CONTROLS,
+    TAB_NETPLAY,
+    TAB_COUNT
+};
+
+enum GpButtonId {
+    GP_BTN_NONE = 0,
+    GP_BTN_DPAD_UP,
+    GP_BTN_DPAD_DOWN,
+    GP_BTN_DPAD_LEFT,
+    GP_BTN_DPAD_RIGHT,
+    GP_BTN_A,
+    GP_BTN_B,
+    GP_BTN_X,
+    GP_BTN_Y,
+    GP_BTN_LB,
+    GP_BTN_RB,
+    GP_BTN_LT,
+    GP_BTN_RT,
+    GP_BTN_START,
+    GP_BTN_BACK,
+    GP_BTN_L3,
+    GP_BTN_R3
+};
+
 typedef enum GamepadLayout {
     GP_LAYOUT_CLASSIC_GENESIS = 0, /* X=A, A=B(Shoot), B=C(Jump), LB=X, Y=Y, RB=Z */
     GP_LAYOUT_MODERN_ACTION   = 1  /* X=B(Shoot), A=C(Jump), B=A(Weapon), LB=X, Y=Y, RB=Z */
@@ -37,18 +66,25 @@ typedef struct AppConfig {
     int           uninterrupted_gunfire; /* 1=Dedicated Gunfire Synth (Never cuts out!), 0=Original */
     int           jp_3hit_lifebar; /* 0=OFF (1-Hit on ANY ROM), 1=ON (3-Hit JP Lifebar on ANY ROM) */
     int           jp_unlim_cont;   /* 0=OFF (5 Continues on ANY ROM), 1=ON (Unlimited JP on ANY ROM) */
-    int           no_sprite_limit;/* 0/1 */
-    int           show_hud;       /* 0/1 */
-    int           save_slot;      /* 0..9 */
-    int           lan_delay;      /* 1..12 */
-    int           rom_ejected;    /* 1 if user explicitly ejected cartridge */
-    char          rom_path[512];  /* Last loaded external Contra: Hard Corps ROM path */
-    char          room_code[16];  /* 4-digit Online Room Code */
-    char          lan_ip[64];     /* Target LAN Host IP */
-    u16           lan_port;       /* Default 27888 */
-    GamepadLayout gamepad_layout; /* Classic Genesis or Modern Action */
-    int           keys_p1[KEY_BIND_COUNT]; /* Win32 VK codes for Player 1 */
-    int           keys_p2[KEY_BIND_COUNT]; /* Win32 VK codes for Player 2 */
+    int           starting_lives;  /* 3..5 starting lives on ANY ROM */
+    int           same_char_2p;    /* 0=Unique characters only, 1=Allow same character in 2P co-op */
+    int           skip_cutscenes;  /* 1=Skip copyright/briefings with Start + fast B/C text, 0=Original */
+    int           no_sprite_limit; /* 0/1 */
+    int           show_hud;        /* 0/1 */
+    int           save_slot;       /* 0..9 */
+    int           lan_delay;       /* 1..12 */
+    int           rom_ejected;     /* 1 if user explicitly ejected cartridge */
+    char          rom_path[512];   /* Last loaded external Contra: Hard Corps ROM path */
+    char          room_code[16];   /* 4-digit Online Room Code */
+    char          lan_ip[64];      /* Target LAN Host IP */
+    u16           lan_port;        /* Default 27888 */
+    GamepadLayout gamepad_layout;  /* Classic Genesis or Modern Action (preset indicator) */
+    int           kb_preset_p1;    /* 0=Classic Arrows, 1=Modern WASD, 2=Custom */
+    int           kb_preset_p2;    /* 0=Classic IJKL, 1=Numpad, 2=Custom */
+    int           keys_p1[KEY_BIND_COUNT];     /* Win32 VK codes for Player 1 */
+    int           keys_p2[KEY_BIND_COUNT];     /* Win32 VK codes for Player 2 */
+    int           gp_binds_p1[KEY_BIND_COUNT]; /* GpButtonId values for Player 1 */
+    int           gp_binds_p2[KEY_BIND_COUNT]; /* GpButtonId values for Player 2 */
 } AppConfig;
 
 typedef struct ResPreset {
@@ -62,14 +98,15 @@ extern const ResPreset g_res_presets[RES_PRESET_COUNT];
 
 typedef struct UIState {
     int  menu_open;
-    int  page;          /* 0=Main Menu, 1=Controls P1 & Gamepad, 2=Controls P2 */
-    int  cursor;
-    int  menu_scroll;   /* Top visible row for Main Menu scrolling */
+    int  tab;           /* MenuTab: 0=GAME, 1=GAMEPLAY, 2=VIDEO/AUDIO, 3=CONTROLS, 4=NETPLAY */
+    int  cursor;        /* Selected row inside active tab */
+    int  ctrl_player;   /* 0=P1, 1=P2 */
+    int  ctrl_device;   /* 0=KEYBOARD, 1=GAMEPAD */
     int  launcher_cursor;     /* 0=Insert ROM, 1=Scan Folder, 2=Settings, 3=Exit */
     int  launcher_slot_hover; /* 1 if mouse hovers the visual cartridge slot */
     int  editing_ip;
     int  editing_room;
-    int  rebinding_idx; /* -1 = not waiting, 0..11 = waiting for keypress for this button */
+    int  rebinding_idx; /* -1 = not waiting, 0..11 = waiting for key/gamepad press */
     char launcher_status[160];
     int  launcher_status_is_err;
     char toast[128];
@@ -102,10 +139,16 @@ void ui_init(UIState *ui);
 void ui_toast(UIState *ui, u32 now_ms, const char *msg);
 void ui_set_launcher_status(UIState *ui, const char *msg, int is_err);
 void ui_vk_name(int vk, char *out, size_t cap);
+void ui_gp_btn_name(int gp_btn, char *out, size_t cap);
+void ui_apply_kb_preset(AppConfig *cfg, int player, int preset);
+void ui_apply_gp_preset(AppConfig *cfg, int player, GamepadLayout layout);
 void ui_set_default_keys(AppConfig *cfg);
 UIAction ui_handle_launcher_key(UIState *ui, WPARAM vk);
 UIAction ui_handle_launcher_mouse(UIState *ui, int ux, int uy, int clicked);
 UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk, u32 now_ms);
+UIAction ui_handle_gamepad_bind(UIState *ui, AppConfig *cfg, int gp_btn, u32 now_ms);
+UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
+                              int ux, int uy, int clicked, u32 now_ms);
 void ui_handle_char(UIState *ui, AppConfig *cfg, char ch);
 int  ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
                int rom_loaded, const char *rom_title, double measured_fps, u32 now_ms);

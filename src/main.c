@@ -39,6 +39,9 @@ static HWND      g_hwnd = NULL;
 static int       g_running = 1;
 static WINDOWPLACEMENT g_prev_wp = { sizeof(WINDOWPLACEMENT) };
 static WORD      g_prev_gp_buttons = 0;
+static int       g_prev_gp_lt = 0;
+static int       g_prev_gp_rt = 0;
+static int       g_prev_soft_reset = 0;
 static char      g_exe_dir[512] = "";
 static char      g_orig_cwd[512] = "";
 
@@ -59,6 +62,9 @@ static void config_defaults(AppConfig *c) {
     c->uninterrupted_gunfire = 1; /* Dedicated uninterrupted shooting SFX ON by default */
     c->jp_3hit_lifebar = 0; /* 0 = OFF (1-Hit Classic on ANY ROM), 1 = ON (3-Hit JP on ANY ROM) */
     c->jp_unlim_cont = 0;   /* 0 = OFF (5 Continues on ANY ROM), 1 = ON (Unlimited JP on ANY ROM) */
+    c->starting_lives = 3;  /* 3..5 starting lives on ANY ROM */
+    c->same_char_2p = 0;    /* 0 = Unique characters only, 1 = Allow same character in 2P co-op */
+    c->skip_cutscenes = 1;  /* 1 = Start skips copyright/briefings, B/C fast-scroll text */
     c->no_sprite_limit = 1;
     c->show_hud = 1;
     c->save_slot = 0;
@@ -100,6 +106,11 @@ static void config_load(AppConfig *c) {
         else if (strcmp(k, "gunfire_sfx") == 0) c->uninterrupted_gunfire = atoi(v) ? 1 : 0;
         else if (strcmp(k, "jp_3hit") == 0)     c->jp_3hit_lifebar = atoi(v) ? 1 : 0;
         else if (strcmp(k, "jp_unlim_cont") == 0) c->jp_unlim_cont = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "starting_lives") == 0) c->starting_lives = atoi(v);
+        else if (strcmp(k, "same_char_2p") == 0)  c->same_char_2p = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "skip_cutscenes") == 0) c->skip_cutscenes = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "kb_preset_p1") == 0)  c->kb_preset_p1 = atoi(v);
+        else if (strcmp(k, "kb_preset_p2") == 0)  c->kb_preset_p2 = atoi(v);
         else if (strcmp(k, "no_spr_lim") == 0)  c->no_sprite_limit = atoi(v);
         else if (strcmp(k, "show_hud") == 0)    c->show_hud = atoi(v);
         else if (strcmp(k, "save_slot") == 0)   c->save_slot = atoi(v);
@@ -116,10 +127,19 @@ static void config_load(AppConfig *c) {
         } else if (strncmp(k, "p2_key_", 7) == 0) {
             int idx = atoi(k + 7);
             if (idx >= 0 && idx < KEY_BIND_COUNT) c->keys_p2[idx] = atoi(v);
+        } else if (strncmp(k, "p1_gp_", 6) == 0) {
+            int idx = atoi(k + 6);
+            if (idx >= 0 && idx < KEY_BIND_COUNT) c->gp_binds_p1[idx] = atoi(v);
+        } else if (strncmp(k, "p2_gp_", 6) == 0) {
+            int idx = atoi(k + 6);
+            if (idx >= 0 && idx < KEY_BIND_COUNT) c->gp_binds_p2[idx] = atoi(v);
         }
     }
     fclose(f);
     if (c->res_index < 0 || c->res_index >= RES_PRESET_COUNT) c->res_index = 0;
+    if (c->starting_lives < 3 || c->starting_lives > 5) c->starting_lives = 3;
+    if (c->kb_preset_p1 < 0 || c->kb_preset_p1 > 2) c->kb_preset_p1 = 0;
+    if (c->kb_preset_p2 < 0 || c->kb_preset_p2 > 2) c->kb_preset_p2 = 0;
     if (c->lan_delay < 1 || c->lan_delay > 12) c->lan_delay = 5;
     if (c->save_slot < 0 || c->save_slot >= SAVESTATE_MAX_SLOTS) c->save_slot = 0;
 }
@@ -136,6 +156,11 @@ static void config_save(const AppConfig *c) {
     fprintf(f, "gunfire_sfx=%d\n", c->uninterrupted_gunfire);
     fprintf(f, "jp_3hit=%d\n", c->jp_3hit_lifebar);
     fprintf(f, "jp_unlim_cont=%d\n", c->jp_unlim_cont);
+    fprintf(f, "starting_lives=%d\n", c->starting_lives);
+    fprintf(f, "same_char_2p=%d\n", c->same_char_2p);
+    fprintf(f, "skip_cutscenes=%d\n", c->skip_cutscenes);
+    fprintf(f, "kb_preset_p1=%d\n", c->kb_preset_p1);
+    fprintf(f, "kb_preset_p2=%d\n", c->kb_preset_p2);
     fprintf(f, "no_spr_lim=%d\n", c->no_sprite_limit);
     fprintf(f, "show_hud=%d\n", c->show_hud);
     fprintf(f, "save_slot=%d\n", c->save_slot);
@@ -148,6 +173,8 @@ static void config_save(const AppConfig *c) {
     fprintf(f, "gp_layout=%d\n", (int)c->gamepad_layout);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p1_key_%d=%d\n", i, c->keys_p1[i]);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p2_key_%d=%d\n", i, c->keys_p2[i]);
+    for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p1_gp_%d=%d\n", i, c->gp_binds_p1[i]);
+    for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p2_gp_%d=%d\n", i, c->gp_binds_p2[i]);
     fclose(f);
 }
 
@@ -257,10 +284,11 @@ static void boot_loaded_rom(u32 now_ms) {
     g_gen.vdp.widescreen_enable = 0;
     g_gen.vdp.no_sprite_limit   = (u8)g_cfg.no_sprite_limit;
     g_gen.uninterrupted_gunfire = (u8)g_cfg.uninterrupted_gunfire;
-    genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont);
+    genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
+                                g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
 
     g_ui.menu_open = 0;
-    g_ui.page = 0;
+    g_ui.tab = TAB_GAME;
     ui_set_launcher_status(&g_ui, "", 0);
 
     if (g_net.role == NET_HOST && g_net.state == NET_STATE_CONNECTED) {
@@ -314,7 +342,7 @@ static void eject_rom_now(u32 now_ms) {
     config_save(&g_cfg);
 
     g_ui.menu_open = 0;
-    g_ui.page = 0;
+    g_ui.tab = TAB_GAME;
     g_ui.launcher_cursor = 0;
     g_ui.launcher_slot_hover = 0;
     ui_set_launcher_status(&g_ui, "CARTRIDGE EJECTED - INSERT A ROM TO PLAY", 0);
@@ -350,7 +378,8 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             config_save(&g_cfg);
             break;
         case UI_ACT_APPLY_GAMEPLAY:
-            genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont);
+            genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
+                                        g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
             config_save(&g_cfg);
             break;
         case UI_ACT_SAVE_CONFIG:
@@ -465,40 +494,64 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
     }
 }
 
-/* Poll XInput OR generic USB / DirectInput (WinMM joyGetPosEx) gamepad with Classic Genesis layout! */
+static int is_xinput_btn_down(const XINPUT_STATE *st, int gp_btn) {
+    WORD w = st->Gamepad.wButtons;
+    switch (gp_btn) {
+        case GP_BTN_DPAD_UP:    return (w & XINPUT_GAMEPAD_DPAD_UP)    || st->Gamepad.sThumbLY >  12000;
+        case GP_BTN_DPAD_DOWN:  return (w & XINPUT_GAMEPAD_DPAD_DOWN)  || st->Gamepad.sThumbLY < -12000;
+        case GP_BTN_DPAD_LEFT:  return (w & XINPUT_GAMEPAD_DPAD_LEFT)  || st->Gamepad.sThumbLX < -12000;
+        case GP_BTN_DPAD_RIGHT: return (w & XINPUT_GAMEPAD_DPAD_RIGHT) || st->Gamepad.sThumbLX >  12000;
+        case GP_BTN_A:          return (w & XINPUT_GAMEPAD_A) != 0;
+        case GP_BTN_B:          return (w & XINPUT_GAMEPAD_B) != 0;
+        case GP_BTN_X:          return (w & XINPUT_GAMEPAD_X) != 0;
+        case GP_BTN_Y:          return (w & XINPUT_GAMEPAD_Y) != 0;
+        case GP_BTN_LB:         return (w & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
+        case GP_BTN_RB:         return (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
+        case GP_BTN_LT:         return st->Gamepad.bLeftTrigger > 80;
+        case GP_BTN_RT:         return st->Gamepad.bRightTrigger > 80;
+        case GP_BTN_START:      return (w & XINPUT_GAMEPAD_START) != 0;
+        case GP_BTN_BACK:       return (w & XINPUT_GAMEPAD_BACK) != 0;
+        case GP_BTN_L3:         return (w & XINPUT_GAMEPAD_LEFT_THUMB) != 0;
+        case GP_BTN_R3:         return (w & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
+        default:                return 0;
+    }
+}
+
+static int first_pressed_xinput_btn(WORD pressed, int lt_edge, int rt_edge) {
+    if (pressed & XINPUT_GAMEPAD_DPAD_UP)        return GP_BTN_DPAD_UP;
+    if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)      return GP_BTN_DPAD_DOWN;
+    if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)      return GP_BTN_DPAD_LEFT;
+    if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT)     return GP_BTN_DPAD_RIGHT;
+    if (pressed & XINPUT_GAMEPAD_A)              return GP_BTN_A;
+    if (pressed & XINPUT_GAMEPAD_B)              return GP_BTN_B;
+    if (pressed & XINPUT_GAMEPAD_X)              return GP_BTN_X;
+    if (pressed & XINPUT_GAMEPAD_Y)              return GP_BTN_Y;
+    if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER)  return GP_BTN_LB;
+    if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) return GP_BTN_RB;
+    if (lt_edge)                                 return GP_BTN_LT;
+    if (rt_edge)                                 return GP_BTN_RT;
+    if (pressed & XINPUT_GAMEPAD_START)          return GP_BTN_START;
+    if (pressed & XINPUT_GAMEPAD_BACK)           return GP_BTN_BACK;
+    if (pressed & XINPUT_GAMEPAD_LEFT_THUMB)     return GP_BTN_L3;
+    if (pressed & XINPUT_GAMEPAD_RIGHT_THUMB)    return GP_BTN_R3;
+    return GP_BTN_NONE;
+}
+
+/* Poll XInput OR generic USB / DirectInput (WinMM joyGetPosEx) gamepad using custom mappings! */
 static u16 poll_gamepad(DWORD idx) {
     u16 b = 0;
     int got_xinput = 0;
+    const int *gp_map = (idx == 0) ? g_cfg.gp_binds_p1 : g_cfg.gp_binds_p2;
 
     if (s_xinput_get_state) {
         XINPUT_STATE st;
         if (s_xinput_get_state(idx, &st) == ERROR_SUCCESS) {
             got_xinput = 1;
-            WORD w = st.Gamepad.wButtons;
-            if (w & XINPUT_GAMEPAD_DPAD_UP    || st.Gamepad.sThumbLY >  12000) b |= PAD_UP;
-            if (w & XINPUT_GAMEPAD_DPAD_DOWN  || st.Gamepad.sThumbLY < -12000) b |= PAD_DOWN;
-            if (w & XINPUT_GAMEPAD_DPAD_LEFT  || st.Gamepad.sThumbLX < -12000) b |= PAD_LEFT;
-            if (w & XINPUT_GAMEPAD_DPAD_RIGHT || st.Gamepad.sThumbLX >  12000) b |= PAD_RIGHT;
-
-            if (g_cfg.gamepad_layout == GP_LAYOUT_CLASSIC_GENESIS) {
-                /* Classic Sega Genesis 6-button layout: X=A, A=B(Shoot), B=C(Jump), LB=X, Y=Y, RB=Z */
-                if (w & XINPUT_GAMEPAD_X)              b |= PAD_A;
-                if (w & XINPUT_GAMEPAD_A)              b |= PAD_B;
-                if (w & XINPUT_GAMEPAD_B)              b |= PAD_C;
-                if (w & XINPUT_GAMEPAD_LEFT_SHOULDER)  b |= PAD_X;
-                if (w & XINPUT_GAMEPAD_Y)              b |= PAD_Y;
-                if (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) b |= PAD_Z;
-            } else {
-                /* Modern Action layout: X=B(Shoot), A=C(Jump), B=A(Weapon), LB=X, Y=Y, RB=Z */
-                if (w & XINPUT_GAMEPAD_B)              b |= PAD_A;
-                if (w & XINPUT_GAMEPAD_X)              b |= PAD_B;
-                if (w & XINPUT_GAMEPAD_A)              b |= PAD_C;
-                if (w & XINPUT_GAMEPAD_LEFT_SHOULDER)  b |= PAD_X;
-                if (w & XINPUT_GAMEPAD_Y)              b |= PAD_Y;
-                if (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) b |= PAD_Z;
+            for (int i = 0; i < KEY_BIND_COUNT; i++) {
+                if (is_xinput_btn_down(&st, gp_map[i])) {
+                    b |= s_pad_bit_order[i];
+                }
             }
-            if (w & XINPUT_GAMEPAD_START) b |= PAD_START;
-            if (w & XINPUT_GAMEPAD_BACK)  b |= PAD_MODE;
         }
     }
 
@@ -521,53 +574,65 @@ static u16 poll_gamepad(DWORD idx) {
                 if (p >= 22500 && p <= 31500) b |= PAD_LEFT;
             }
             DWORD btn = ji.dwButtons;
-            if (g_cfg.gamepad_layout == GP_LAYOUT_CLASSIC_GENESIS) {
-                if (btn & JOY_BUTTON1) b |= PAD_A;
-                if (btn & JOY_BUTTON2) b |= PAD_B;
-                if (btn & JOY_BUTTON3) b |= PAD_C;
-                if (btn & JOY_BUTTON4) b |= PAD_X;
-                if (btn & JOY_BUTTON5) b |= PAD_Y;
-                if (btn & JOY_BUTTON6) b |= PAD_Z;
-            } else {
-                if (btn & JOY_BUTTON3) b |= PAD_A;
-                if (btn & JOY_BUTTON1) b |= PAD_B;
-                if (btn & JOY_BUTTON2) b |= PAD_C;
-                if (btn & JOY_BUTTON4) b |= PAD_X;
-                if (btn & JOY_BUTTON5) b |= PAD_Y;
-                if (btn & JOY_BUTTON6) b |= PAD_Z;
+            for (int i = 4; i < KEY_BIND_COUNT; i++) {
+                int gb = gp_map[i];
+                int down = 0;
+                if (gb == GP_BTN_X)     down = (btn & JOY_BUTTON1) != 0;
+                else if (gb == GP_BTN_A) down = (btn & JOY_BUTTON2) != 0;
+                else if (gb == GP_BTN_B) down = (btn & JOY_BUTTON3) != 0;
+                else if (gb == GP_BTN_LB) down = (btn & JOY_BUTTON4) != 0;
+                else if (gb == GP_BTN_Y) down = (btn & JOY_BUTTON5) != 0;
+                else if (gb == GP_BTN_RB) down = (btn & JOY_BUTTON6) != 0;
+                else if (gb == GP_BTN_BACK) down = (btn & JOY_BUTTON8) != 0;
+                else if (gb == GP_BTN_START) down = (btn & (JOY_BUTTON9 | JOY_BUTTON10)) != 0;
+                if (down) b |= s_pad_bit_order[i];
             }
-            if (btn & JOY_BUTTON8) b |= PAD_MODE;
-            if (btn & (JOY_BUTTON9 | JOY_BUTTON10)) b |= PAD_START;
         }
     }
 
     return b;
 }
 
-/* Allow opening & navigating the ESC menu directly from an Xbox/XInput gamepad */
+/* Allow opening, navigating, and rebinding the tabbed menu directly from an Xbox/XInput gamepad */
 static void poll_gamepad_menu(u32 now_ms) {
     if (!s_xinput_get_state) return;
     XINPUT_STATE st;
     if (s_xinput_get_state(0, &st) != ERROR_SUCCESS) {
         g_prev_gp_buttons = 0;
+        g_prev_gp_lt = 0;
+        g_prev_gp_rt = 0;
         return;
     }
     WORD cur = st.Gamepad.wButtons;
     WORD pressed = (WORD)(cur & ~g_prev_gp_buttons);
     g_prev_gp_buttons = cur;
+    int lt_now = (st.Gamepad.bLeftTrigger > 80) ? 1 : 0;
+    int rt_now = (st.Gamepad.bRightTrigger > 80) ? 1 : 0;
+    int lt_edge = lt_now && !g_prev_gp_lt;
+    int rt_edge = rt_now && !g_prev_gp_rt;
+    g_prev_gp_lt = lt_now;
+    g_prev_gp_rt = rt_now;
+
+    /* Interactive gamepad button capture (rising edge only so confirm 'A' isn't captured immediately!) */
+    if (g_ui.menu_open && g_ui.tab == TAB_CONTROLS && g_ui.ctrl_device == 1 && g_ui.rebinding_idx >= 0) {
+        int gp_btn = first_pressed_xinput_btn(pressed, lt_edge, rt_edge);
+        if (gp_btn != GP_BTN_NONE) {
+            UIAction act = ui_handle_gamepad_bind(&g_ui, &g_cfg, gp_btn, now_ms);
+            if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
+        }
+        return;
+    }
 
     /* Press Back + Start together on gamepad to toggle menu */
     if ((cur & (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START)) == (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START) &&
         (pressed & (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START))) {
         g_ui.menu_open ^= 1;
-        g_ui.page = 0;
         g_ui.rebinding_idx = -1;
         if (!g_ui.menu_open) config_save(&g_cfg);
         return;
     }
 
     if (!g_ui.menu_open) {
-        /* Navigate Launcher screen directly via gamepad when no cartridge is inserted */
         if (!rom_is_loaded()) {
             WPARAM lvk = 0;
             if (pressed & XINPUT_GAMEPAD_DPAD_UP)        lvk = VK_UP;
@@ -580,15 +645,18 @@ static void poll_gamepad_menu(u32 now_ms) {
         }
         return;
     }
+
     WPARAM vk = 0;
-    if (pressed & XINPUT_GAMEPAD_DPAD_UP)    vk = VK_UP;
-    else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)  vk = VK_DOWN;
-    else if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)  vk = VK_LEFT;
-    else if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) vk = VK_RIGHT;
-    else if (pressed & XINPUT_GAMEPAD_A)          vk = VK_RETURN;
+    if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER)       vk = 'Q';
+    else if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) vk = 'E';
+    else if (pressed & XINPUT_GAMEPAD_DPAD_UP)        vk = VK_UP;
+    else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)      vk = VK_DOWN;
+    else if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)      vk = VK_LEFT;
+    else if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT)     vk = VK_RIGHT;
+    else if (pressed & XINPUT_GAMEPAD_A)              vk = VK_RETURN;
     else if (pressed & XINPUT_GAMEPAD_B) {
-        if (g_ui.page >= 1) { g_ui.page = 0; g_ui.rebinding_idx = -1; return; }
         g_ui.menu_open = 0;
+        g_ui.rebinding_idx = -1;
         config_save(&g_cfg);
         return;
     }
@@ -637,23 +705,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DragFinish(hdrop);
             return 0;
         }
-        case WM_MOUSEMOVE:
-            if (!rom_is_loaded() && !g_ui.menu_open) {
-                int ux = 0, uy = 0;
-                if (client_to_ui_coords(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &ux, &uy)) {
+        case WM_MOUSEMOVE: {
+            int ux = 0, uy = 0;
+            if (client_to_ui_coords(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &ux, &uy)) {
+                if (g_ui.menu_open) {
+                    ui_handle_menu_mouse(&g_ui, &g_cfg, &g_net, ux, uy, 0, now_ms);
+                } else if (!rom_is_loaded()) {
                     ui_handle_launcher_mouse(&g_ui, ux, uy, 0);
                 }
             }
             return 0;
-        case WM_LBUTTONDOWN:
-            if (!rom_is_loaded() && !g_ui.menu_open) {
-                int ux = 0, uy = 0;
-                if (client_to_ui_coords(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &ux, &uy)) {
-                    UIAction act = ui_handle_launcher_mouse(&g_ui, ux, uy, 1);
-                    if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
+        }
+        case WM_LBUTTONDOWN: {
+            int ux = 0, uy = 0;
+            if (client_to_ui_coords(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &ux, &uy)) {
+                UIAction act = UI_ACT_NONE;
+                if (g_ui.menu_open) {
+                    act = ui_handle_menu_mouse(&g_ui, &g_cfg, &g_net, ux, uy, 1, now_ms);
+                } else if (!rom_is_loaded()) {
+                    act = ui_handle_launcher_mouse(&g_ui, ux, uy, 1);
                 }
+                if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
             }
             return 0;
+        }
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) {
                 render_resize(LOWORD(lp), HIWORD(lp));
@@ -666,7 +741,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 config_save(&g_cfg);
                 return 0;
             }
-            if (g_ui.menu_open && g_ui.page >= 1 && g_ui.rebinding_idx >= 0) {
+            if (g_ui.menu_open && g_ui.tab == TAB_CONTROLS && g_ui.ctrl_device == 0 && g_ui.rebinding_idx >= 0) {
                 WPARAM rvk = resolve_extended_vk(wp, lp);
                 UIAction act = ui_handle_key(&g_ui, &g_cfg, &g_net, rvk, now_ms);
                 if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
@@ -674,21 +749,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_CHAR:
-            if (g_ui.menu_open && g_ui.page == 0 && (g_ui.editing_ip || g_ui.editing_room)) {
+            if (g_ui.menu_open && g_ui.tab == TAB_NETPLAY && (g_ui.editing_ip || g_ui.editing_room)) {
                 ui_handle_char(&g_ui, &g_cfg, (char)wp);
                 return 0;
             }
             break;
         case WM_KEYDOWN:
             /* Capture ANY key immediately when waiting for a key rebind */
-            if (g_ui.menu_open && g_ui.page >= 1 && g_ui.rebinding_idx >= 0) {
+            if (g_ui.menu_open && g_ui.tab == TAB_CONTROLS && g_ui.ctrl_device == 0 && g_ui.rebinding_idx >= 0) {
                 WPARAM rvk = resolve_extended_vk(wp, lp);
                 UIAction act = ui_handle_key(&g_ui, &g_cfg, &g_net, rvk, now_ms);
                 if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
                 return 0;
             }
             /* Ctrl+V paste in menu -> paste Room Code (or IP if editing IP) */
-            if (g_ui.menu_open && g_ui.page == 0 && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            if (g_ui.menu_open && g_ui.tab == TAB_NETPLAY && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 char clip[64] = {0};
                 if (clipboard_paste_text(hwnd, clip, sizeof(clip))) {
                     if (g_ui.editing_ip) {
@@ -708,12 +783,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_ui.editing_ip || g_ui.editing_room) {
                     g_ui.editing_ip = 0;
                     g_ui.editing_room = 0;
-                } else if (g_ui.menu_open && g_ui.page >= 1) {
-                    g_ui.page = 0;
-                    g_ui.cursor = 1;
+                } else if (g_ui.menu_open && g_ui.rebinding_idx >= 0) {
+                    g_ui.rebinding_idx = -1;
+                    ui_toast(&g_ui, now_ms, "BIND CANCELLED");
                 } else {
                     g_ui.menu_open ^= 1;
-                    g_ui.page = 0;
+                    g_ui.rebinding_idx = -1;
                     if (!g_ui.menu_open) config_save(&g_cfg);
                 }
                 return 0;
@@ -855,14 +930,22 @@ static int run_headless_test(int num_frames) {
     tc1.audio_mono = 1;
     tc1.jp_3hit_lifebar = 1;
     tc1.jp_unlim_cont = 1;
+    tc1.starting_lives = 5;
+    tc1.same_char_2p = 1;
+    tc1.skip_cutscenes = 0;
     tc1.gamepad_layout = GP_LAYOUT_MODERN_ACTION;
     tc1.keys_p1[KB_B] = VK_SPACE;
+    tc1.gp_binds_p1[KB_B] = GP_BTN_RT;
     config_save(&tc1);
     config_load(&tc2);
     int cfg_pass = (tc2.audio_mono == 1) && (tc2.jp_3hit_lifebar == 1) &&
                    (tc2.jp_unlim_cont == 1) &&
+                   (tc2.starting_lives == 5) &&
+                   (tc2.same_char_2p == 1) &&
+                   (tc2.skip_cutscenes == 0) &&
                    (tc2.gamepad_layout == GP_LAYOUT_MODERN_ACTION) &&
-                   (tc2.keys_p1[KB_B] == VK_SPACE);
+                   (tc2.keys_p1[KB_B] == VK_SPACE) &&
+                   (tc2.gp_binds_p1[KB_B] == GP_BTN_RT);
     if (had_user_ini) {
         config_save(&saved_user_cfg);
     } else {
@@ -871,20 +954,32 @@ static int run_headless_test(int num_frames) {
     printf("[%s] Config Persistence (Audio + Gameplay Mods + Gamepad + Keys): ok=%d\n",
            cfg_pass ? "PASS" : "FAIL", cfg_pass);
 
-    /* 4b. Verify Universal Gameplay Patch Site Detection & Hooks */
+    /* 4b. Verify Universal Gameplay & QoL Patch Site Detection & Hooks */
     int patch_det_ok = (g_rom_patches.hp_table_addr != 0u) &&
                        (g_rom_patches.hp_dmg_op_addr != 0u) &&
                        (g_rom_patches.hud_hp_draw_addr != 0u) &&
                        (g_rom_patches.continue_gameover_addr != 0u) &&
                        (g_rom_patches.draw_num_addr != 0u) &&
                        (g_rom_patches.continue_sub_addr != 0u || g_rom_patches.jp_continue_enter_addr != 0u) &&
-                       (g_rom_patches.title_enter_opt_addr != 0u);
+                       (g_rom_patches.title_enter_opt_addr != 0u) &&
+                       (g_rom_patches.copyright_wait_addr != 0u) &&
+                       (g_rom_patches.text_skip_addr != 0u) &&
+                       (g_rom_patches.same_char_init_addr != 0u) &&
+                       (g_rom_patches.same_char_left_addr != 0u) &&
+                       (g_rom_patches.same_char_right_addr != 0u) &&
+                       (g_rom_patches.same_char_join_addr != 0u) &&
+                       (g_rom_patches.lives_load_addr != 0u);
     printf("[%s] Universal Patch Sites: hp_tbl=0x%06X dmg=0x%06X hud=0x%06X cont_us=0x%06X jp_cont=0x%06X go=0x%06X num=0x%06X title_opt=0x%06X\n",
            patch_det_ok ? "PASS" : "FAIL",
            g_rom_patches.hp_table_addr, g_rom_patches.hp_dmg_op_addr, g_rom_patches.hud_hp_draw_addr,
            g_rom_patches.continue_sub_addr, g_rom_patches.jp_continue_enter_addr,
            g_rom_patches.continue_gameover_addr, g_rom_patches.draw_num_addr,
            g_rom_patches.title_enter_opt_addr);
+    printf("[INFO] QoL Patch Sites: copy=0x%06X txt=0x%06X(fast=0x%06X) same=[0x%06X,0x%06X,0x%06X,0x%06X] lives=0x%06X\n",
+           g_rom_patches.copyright_wait_addr, g_rom_patches.text_skip_addr, g_rom_patches.text_fast_target,
+           g_rom_patches.same_char_init_addr, g_rom_patches.same_char_left_addr,
+           g_rom_patches.same_char_right_addr, g_rom_patches.same_char_join_addr,
+           g_rom_patches.lives_load_addr);
 
     /* 5. Live Online Room Test */
     Genesis *g_cli = (Genesis *)calloc(1, sizeof(Genesis));
@@ -1071,18 +1166,20 @@ static int run_dump_launcher_ui(const char *out_dir) {
     ui_render(&ui, &cfg, &np, 0, "", 60.0, 500);
     save_ui_bmp(p1, ui.pixels, UI_TEX_W, UI_TEX_H);
 
-    snprintf(p2, sizeof(p2), "%s\\menu_cartridge.bmp", out_dir);
+    snprintf(p2, sizeof(p2), "%s\\menu_gameplay.bmp", out_dir);
     ui.menu_open = 1;
-    ui.page = 0;
-    ui.cursor = 2; /* Highlight Eject ROM */
+    ui.tab = TAB_GAMEPLAY;
+    ui.cursor = 3; /* Highlight 2P Same Char */
     ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 500);
     save_ui_bmp(p2, ui.pixels, UI_TEX_W, UI_TEX_H);
 
     char p3[512];
     snprintf(p3, sizeof(p3), "%s\\menu_controls.bmp", out_dir);
     ui.menu_open = 1;
-    ui.page = 1;
-    ui.cursor = 2; /* Highlight Gamepad Layout */
+    ui.tab = TAB_CONTROLS;
+    ui.ctrl_player = 0;
+    ui.ctrl_device = 0;
+    ui.cursor = 8; /* Highlight B (Shoot) on Sega Genesis 6-button pad! */
     ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 500);
     save_ui_bmp(p3, ui.pixels, UI_TEX_W, UI_TEX_H);
 
@@ -1121,7 +1218,7 @@ static int run_mods_test(const char *bmp_dir) {
 
     /* 1. Test Title Screen OPTIONS -> redirects cleanly to our PC client ESC menu! */
     genesis_init(g);
-    genesis_apply_gameplay_mods(g, 0, 0);
+    genesis_apply_gameplay_mods(g, 0, 0, 3, 0, 1);
     for (int f = 0; f < 1200; f++) {
         u16 p1 = (f == 400 || f == 480 || f == 560) ? PAD_START : 0;
         genesis_set_pad(g, 0, p1);
@@ -1157,7 +1254,7 @@ static int run_mods_test(const char *bmp_dir) {
     /* 2. Boot into Stage 1 with 3-Hit = OFF (enforced 1-Hit even on JP ROM!), then live-toggle to 3-Hit ON,
      *    then take real enemy hit and verify HP values + HUD tiles 0x800D (full) & 0x800E (empty)! */
     genesis_init(g);
-    genesis_apply_gameplay_mods(g, 0, 0); /* 3-Hit OFF + Unlim Continues OFF */
+    genesis_apply_gameplay_mods(g, 0, 0, 3, 0, 1); /* 3-Hit OFF + Unlim Continues OFF */
     int stage_ready_frame = -1;
     for (int f = 0; f < 4000; f++) {
         u16 pad = 0;
@@ -1184,7 +1281,7 @@ static int run_mods_test(const char *bmp_dir) {
     if (!mode1h_ok) all_ok = 0;
 
     /* Live mid-stage switch: 3-Hit OFF -> ON */
-    genesis_apply_gameplay_mods(g, 1, 0);
+    genesis_apply_gameplay_mods(g, 1, 0, 3, 0, 1);
     for (int f = 0; f < 6; f++) { genesis_set_pad(g, 0, 0); genesis_run_frame(g); }
     int full_3h = 0, empty_3h = 0;
     count_hud_hp_tiles(g, &full_3h, &empty_3h);
@@ -1219,7 +1316,7 @@ static int run_mods_test(const char *bmp_dir) {
     /* 3a. Verify Unlimited Continues OFF on JP ROM -> decrements $FA44 (6->5->...->0->Game Over!) */
     int jp_cont_ok = 1;
     if (g_rom_patches.jp_continue_enter_addr != 0u && g_rom_patches.continue_gameover_addr != 0u) {
-        genesis_apply_gameplay_mods(g, 0, 0); /* Unlimited Continues OFF */
+        genesis_apply_gameplay_mods(g, 0, 0, 3, 0, 1); /* Unlimited Continues OFF */
         bus_write16(g, 0xFFFFFA44u, 2u); /* 1 continue left */
         g->cont_hook_returning = 0u;
         g->cpu.a[7] = 0xFFFFFF00u;
@@ -1239,7 +1336,7 @@ static int run_mods_test(const char *bmp_dir) {
 
     /* 3b. Verify Unlimited Continues ON on US/Probotector ROM -> skips $FA44 decrement */
     RomPatches saved_p = g_rom_patches;
-    genesis_apply_gameplay_mods(g, 1, 1); /* Unlimited Continues ON */
+    genesis_apply_gameplay_mods(g, 1, 1, 3, 0, 1); /* Unlimited Continues ON */
     g_rom_patches.continue_sub_addr    = 0x00C550u;
     g_rom_patches.continue_skip_target = 0x00C570u;
     g->cpu.pc = 0x00C550u;
@@ -1408,6 +1505,15 @@ int main(int argc, char **argv) {
             u16 p1 = poll_keyboard_map(g_cfg.keys_p1) | poll_gamepad(0);
             u16 p2 = poll_keyboard_map(g_cfg.keys_p2) | poll_gamepad(1);
 
+            /* Soft Reset combo: A + B + C + Start (rising edge on P1 or P2) */
+            const u16 sr_mask = PAD_A | PAD_B | PAD_C | PAD_START;
+            int sr_now = (!g_ui.menu_open && (((p1 & sr_mask) == sr_mask) || ((p2 & sr_mask) == sr_mask))) ? 1 : 0;
+            if (sr_now && !g_prev_soft_reset) {
+                execute_ui_action(UI_ACT_RESET_GAME, now_ms);
+                ui_toast(&g_ui, now_ms, "SOFT RESET (A+B+C+START)");
+            }
+            g_prev_soft_reset = sr_now;
+
             if (!g_ui.menu_open || g_net.state == NET_STATE_CONNECTED) {
                 u16 out_p1 = p1, out_p2 = p2;
                 if (netplay_step_inputs(&g_net, &g_gen, p1, &out_p1, &out_p2, now_ms)) {
@@ -1418,7 +1524,7 @@ int main(int argc, char **argv) {
                     if (g_gen.open_client_menu_req) {
                         g_gen.open_client_menu_req = 0;
                         g_ui.menu_open = 1;
-                        g_ui.page = 0;
+                        g_ui.tab = TAB_GAMEPLAY;
                         g_ui.cursor = 0;
                         g_ui.rebinding_idx = -1;
                     }

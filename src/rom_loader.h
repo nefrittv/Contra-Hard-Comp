@@ -15,17 +15,33 @@ typedef struct RomPatches {
     u32 continue_gameover_addr; /* Game Over submode entry (JP: 0x00C6BA, US: 0x00C610) */
     u32 draw_num_addr;          /* Single/multi-digit HUD number printer (JP: 0x00C954, US: 0x00C86E) */
     u32 title_enter_opt_addr;   /* Title screen select OPTIONS -> Mode 5 (JP: 0x00C384, US: 0x00C2C6) */
+    u32 copyright_wait_addr;    /* Copyright screen timer decrement (JP: 0x00A2B0) */
+    u32 text_skip_addr;         /* Dialog text engine state 0/2 skip handler (JP: 0x01F632) */
+    u32 text_fast_target;       /* Dialog text engine fast-advance target (JP: 0x01F70C) */
+    u32 same_char_init_addr;    /* 2P initial duplicate-character check (JP: 0x008FB4) */
+    u32 same_char_left_addr;    /* 2P char select LEFT duplicate check (JP: 0x009196) */
+    u32 same_char_right_addr;   /* 2P char select RIGHT duplicate check (JP: 0x0091D2) */
+    u32 same_char_join_addr;    /* 2P join/spawn duplicate check (JP: 0x00D01C) */
+    u32 lives_load_addr;        /* Starting lives load: move.w $FA52.w, d6 (JP: 0x00CC78) */
 } RomPatches;
 
+/* Runtime-extracted 4bpp UI assets from the user's loaded ROM (zero copyrighted bytes in .exe) */
+typedef struct RomUiAssets {
+    int has_font;
+    u8  font_8x8[96][8]; /* ASCII 0x20..0x7E extracted from loaded ROM at runtime */
+} RomUiAssets;
+
 /* External ROM runtime storage (no copyrighted ROM bytes embedded in Contra Hard Comp.exe) */
-extern u8         g_rom_data[ROM_MAX_SIZE];
-extern u32        g_rom_size;
-extern u32        g_rom_crc32;
-extern int        g_rom_recomp_match;   /* 1 if loaded ROM matches the static recomp LUT */
-extern u8         g_rom_region_byte;    /* Auto-detected Mega Drive version register (0xA0/0x20/0xE0) */
-extern char       g_rom_loaded_path[512];
-extern char       g_rom_title_info[128];
-extern RomPatches g_rom_patches;
+extern u8          g_rom_data[ROM_MAX_SIZE];
+extern u32         g_rom_size;
+extern u32         g_rom_crc32;
+extern int         g_rom_recomp_match;   /* 1 if loaded ROM matches the static recomp LUT */
+extern int         g_rom_ips_applied;    /* 1 if a sibling .ips patch was applied in memory */
+extern u8          g_rom_region_byte;    /* Auto-detected Mega Drive version register (0xA0/0x20/0xE0) */
+extern char        g_rom_loaded_path[512];
+extern char        g_rom_title_info[128];
+extern RomPatches  g_rom_patches;
+extern RomUiAssets g_rom_ui_assets;
 
 /* Returns 1 if a valid ROM cartridge is currently inserted */
 int rom_is_loaded(void);

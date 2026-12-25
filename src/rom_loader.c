@@ -11,10 +11,12 @@ u8         g_rom_data[ROM_MAX_SIZE];
 u32        g_rom_size = 0;
 u32        g_rom_crc32 = 0;
 int        g_rom_recomp_match = 0;
+int        g_rom_ips_applied = 0;
 u8         g_rom_region_byte = 0xA0u;
 char       g_rom_loaded_path[512] = "";
-char       g_rom_title_info[128] = "";
-RomPatches g_rom_patches;
+char        g_rom_title_info[128] = "";
+RomPatches  g_rom_patches;
+RomUiAssets g_rom_ui_assets;
 
 static u32 s_rom_crc_tab[256];
 static int s_rom_crc_ready = 0;
@@ -49,10 +51,12 @@ void rom_eject(void) {
     g_rom_size = 0;
     g_rom_crc32 = 0;
     g_rom_recomp_match = 0;
+    g_rom_ips_applied = 0;
     g_rom_region_byte = 0xA0u;
     g_rom_loaded_path[0] = '\0';
     g_rom_title_info[0] = '\0';
     memset(&g_rom_patches, 0, sizeof(g_rom_patches));
+    memset(&g_rom_ui_assets, 0, sizeof(g_rom_ui_assets));
 }
 
 static int mem_contains_ci(const u8 *hay, size_t hay_len, const char *needle) {
@@ -179,7 +183,9 @@ static void extract_title_info(const u8 *rom, u32 crc, int recomp_match, char *o
     for (int i = 0; title[i]; i++) {
         if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) title[i] = ' ';
     }
-    snprintf(out, cap, "%s (CRC:%08X%s)", title, crc, recomp_match ? " RECOMP" : "");
+    snprintf(out, cap, "%s (CRC:%08X%s%s)", title, crc,
+             g_rom_ips_applied ? " +IPS" : "",
+             recomp_match ? " RECOMP" : "");
 }
 
 /* Read & decode ROM file into newly allocated buffer (caller frees). Returns 1 if valid Contra: Hard Corps. */
@@ -437,6 +443,236 @@ static void rom_detect_patches(const u8 *rom, u32 sz, RomPatches *out) {
             break;
         }
     }
+
+    /* 6. Copyright screen wait decrement (works on stock JP/US/EU AND M.I.J.E.T. IPS-patched ROMs):
+     *    [6 bytes: subq.w #1,$A400.w; bne.s +10]  31 FC 00 00 A0 02  42 78 A0 04  4E 75
+     */
+    for (u32 a = 0x000206u; a + 12u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x31FCu && rom_be16(rom + a + 2u) == 0x0000u &&
+            rom_be16(rom + a + 4u) == 0xA002u && rom_be16(rom + a + 6u) == 0x4278u &&
+            rom_be16(rom + a + 8u) == 0xA004u && rom_be16(rom + a + 10u) == 0x4E75u) {
+            out->copyright_wait_addr = a - 6u;
+            break;
+        }
+    }
+
+    /* 7. Dialog/briefing text engine skip handler (state 0/2 jump table with bne.w at +12):
+     *    42 40  10 38 A3 11  D0 40  30 3B 00 06  4E FB 00 02  <rel0> ...
+     */
+    for (u32 a = 0x000200u; a + 24u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x4240u && rom_be16(rom + a + 2u) == 0x1038u &&
+            rom_be16(rom + a + 4u) == 0xA311u && rom_be16(rom + a + 6u) == 0xD040u &&
+            rom_be16(rom + a + 8u) == 0x303Bu && rom_be16(rom + a + 10u) == 0x0006u &&
+            rom_be16(rom + a + 12u) == 0x4EFBu && rom_be16(rom + a + 14u) == 0x0002u) {
+            s16 rel0 = (s16)rom_be16(rom + a + 16u);
+            u32 tgt = (u32)((s32)(a + 16u) + (s32)rel0);
+            if (tgt + 16u < sz && (tgt & 1u) == 0 && rom_be16(rom + tgt + 12u) == 0x6600u) {
+                s16 disp = (s16)rom_be16(rom + tgt + 14u);
+                u32 fast = (u32)((s32)(tgt + 14u) + (s32)disp);
+                if (fast < sz && (fast & 1u) == 0) {
+                    out->text_skip_addr = tgt;
+                    out->text_fast_target = fast;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* 8a. 2P Same Character check #1 (initial duplicate bump on char select entry):
+     *     0C 38 00 03 A0 81  66 14  [8 bytes: cmp P1 vs P2]  66 0A  52 00  02 40 00 03  11 C0 FA 35
+     */
+    for (u32 a = 0x000200u; a + 28u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x0C38u && rom_be16(rom + a + 2u) == 0x0003u &&
+            rom_be16(rom + a + 4u) == 0xA081u && rom_be16(rom + a + 6u) == 0x6614u &&
+            rom_be16(rom + a + 16u) == 0x660Au && rom_be16(rom + a + 18u) == 0x5200u &&
+            rom_be16(rom + a + 20u) == 0x0240u && rom_be16(rom + a + 22u) == 0x0003u &&
+            rom_be16(rom + a + 24u) == 0x11C0u && rom_be16(rom + a + 26u) == 0xFA35u) {
+            out->same_char_init_addr = a + 8u;
+            break;
+        }
+    }
+
+    /* 8b. 2P Same Character check #2 (LEFT cursor collision on char select):
+     *     53 41  02 41 00 03  [6 bytes: cmpi.b #3,$A081.w]  66 04
+     */
+    for (u32 a = 0x000200u; a + 16u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x5341u && rom_be16(rom + a + 2u) == 0x0241u &&
+            rom_be16(rom + a + 4u) == 0x0003u && rom_be16(rom + a + 12u) == 0x6604u) {
+            out->same_char_left_addr = a + 6u;
+            break;
+        }
+    }
+
+    /* 8c. 2P Same Character check #3 (RIGHT cursor collision on char select):
+     *     52 41  02 41 00 03  [6 bytes: cmpi.b #3,$A081.w]  66 04
+     */
+    for (u32 a = 0x000200u; a + 16u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x5241u && rom_be16(rom + a + 2u) == 0x0241u &&
+            rom_be16(rom + a + 4u) == 0x0003u && rom_be16(rom + a + 12u) == 0x6604u) {
+            out->same_char_right_addr = a + 6u;
+            break;
+        }
+    }
+
+    /* 8d. 2P Same Character check #4 (mid-game join / spawn duplicate check):
+     *     1E 2B 00 15  [8 bytes: andi/cmp]  66 06  DE 04  02 07 00 03  17 47 00 15
+     */
+    for (u32 a = 0x000200u; a + 26u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x1E2Bu && rom_be16(rom + a + 2u) == 0x0015u &&
+            rom_be16(rom + a + 12u) == 0x6606u && rom_be16(rom + a + 14u) == 0xDE04u &&
+            rom_be16(rom + a + 16u) == 0x0207u && rom_be16(rom + a + 18u) == 0x0003u &&
+            rom_be16(rom + a + 20u) == 0x1747u && rom_be16(rom + a + 22u) == 0x0015u) {
+            out->same_char_join_addr = a + 4u;
+            break;
+        }
+    }
+
+    /* 9. Starting Lives load:
+     *    3C 38 FA 52  02 46 00 FF  4A 38 A0 08  66 04  17 46 00 0C
+     */
+    for (u32 a = 0x000200u; a + 18u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x3C38u && rom_be16(rom + a + 2u) == 0xFA52u &&
+            rom_be16(rom + a + 4u) == 0x0246u && rom_be16(rom + a + 6u) == 0x00FFu &&
+            rom_be16(rom + a + 8u) == 0x4A38u && rom_be16(rom + a + 10u) == 0xA008u &&
+            rom_be16(rom + a + 12u) == 0x6604u && rom_be16(rom + a + 14u) == 0x1746u &&
+            rom_be16(rom + a + 16u) == 0x000Cu) {
+            out->lives_load_addr = a;
+            break;
+        }
+    }
+}
+
+/*
+ * Extract the authentic Contra: Hard Corps 4bpp 8x8 dialog/HUD font from the user's loaded ROM
+ * at runtime (zero copyrighted ROM bytes embedded in Contra Hard Comp.exe).
+ */
+static void rom_extract_ui_assets(const u8 *rom, u32 rom_size) {
+    memset(&g_rom_ui_assets, 0, sizeof(g_rom_ui_assets));
+    if (!rom || rom_size < 0x10000u) return;
+
+    /* 32-byte 4bpp tile signature for glyph '0' (tile index 0x10 in the 8x8 font sheet) */
+    static const u8 sig_zero[32] = {
+        0x11,0x11,0x11,0x11, 0x11,0xFF,0xFF,0x11,
+        0x1F,0x11,0x11,0xF1, 0x1F,0x11,0x1F,0xF1,
+        0x1F,0x11,0xF1,0xF1, 0x1F,0x1F,0x11,0xF1,
+        0x1F,0xF1,0x11,0xF1, 0x11,0xFF,0xFF,0x11
+    };
+
+    u32 font_base = 0;
+    int found = 0;
+    for (u32 pos = 0x10u * 32u; pos + (96u - 0x10u) * 32u <= rom_size; pos += 32u) {
+        if (memcmp(rom + pos, sig_zero, 32u) == 0) {
+            font_base = pos - 0x10u * 32u;
+            if (font_base + 95u * 32u <= rom_size) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found) return;
+
+    for (u32 idx = 0; idx < 95u; idx++) {
+        const u8 *tile = rom + font_base + idx * 32u;
+        u8 bg = (u8)(tile[0] >> 4);
+        for (int row = 0; row < 8; row++) {
+            u8 bits = 0;
+            for (int col = 0; col < 4; col++) {
+                u8 b = tile[row * 4 + col];
+                u8 hi = (u8)(b >> 4);
+                u8 lo = (u8)(b & 0x0Fu);
+                if (hi != bg) bits |= (u8)(1u << (col * 2));
+                if (lo != bg) bits |= (u8)(1u << (col * 2 + 1));
+            }
+            g_rom_ui_assets.font_8x8[idx][row] = bits;
+        }
+    }
+
+    /* Replace JP yen sign at tile 0x3C ('\\') with a clean backslash for Windows paths */
+    {
+        static const u8 backslash_glyph[8] = {
+            0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00
+        };
+        memcpy(g_rom_ui_assets.font_8x8[0x5C - 0x20], backslash_glyph, 8u);
+    }
+
+    g_rom_ui_assets.has_font = 1;
+}
+
+/* Automatically apply a sibling .ips patch (<rom_stem>.ips) in memory if present */
+static int try_apply_sibling_ips(const char *rom_path, u8 *rom, u32 *io_size) {
+    char ips_path[520];
+    snprintf(ips_path, sizeof(ips_path), "%s", rom_path);
+    char *slash = strrchr(ips_path, '\\');
+    char *fslash = strrchr(ips_path, '/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
+    char *dot = strrchr(ips_path, '.');
+    if (dot && (!slash || dot > slash)) {
+        snprintf(dot, sizeof(ips_path) - (size_t)(dot - ips_path), ".ips");
+    } else {
+        size_t len = strlen(ips_path);
+        if (len + 4 < sizeof(ips_path)) strcat(ips_path, ".ips");
+    }
+
+    FILE *f = fopen(ips_path, "rb");
+    if (!f) return 0;
+
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz < 8L || fsz > 16L * 1024L * 1024L) {
+        fclose(f);
+        return 0;
+    }
+
+    u8 *p = (u8 *)malloc((size_t)fsz);
+    if (!p) { fclose(f); return 0; }
+    size_t nr = fread(p, 1, (size_t)fsz, f);
+    fclose(f);
+    if (nr < 8 || memcmp(p, "PATCH", 5) != 0) {
+        free(p);
+        return 0;
+    }
+
+    u32 max_end = *io_size;
+    size_t pos = 5;
+    int applied = 0;
+    while (pos + 3 <= nr) {
+        if (memcmp(p + pos, "EOF", 3) == 0) {
+            applied = 1;
+            break;
+        }
+        if (pos + 5 > nr) break;
+        u32 off = ((u32)p[pos] << 16) | ((u32)p[pos + 1] << 8) | (u32)p[pos + 2];
+        u32 sz  = ((u32)p[pos + 3] << 8) | (u32)p[pos + 4];
+        pos += 5;
+        if (sz == 0) {
+            if (pos + 3 > nr) break;
+            u32 rsz = ((u32)p[pos] << 8) | (u32)p[pos + 1];
+            u8  val = p[pos + 2];
+            pos += 3;
+            if (off < ROM_MAX_SIZE) {
+                u32 write_len = rsz;
+                if (off + write_len > ROM_MAX_SIZE) write_len = ROM_MAX_SIZE - off;
+                memset(rom + off, val, write_len);
+                if (off + write_len > max_end) max_end = off + write_len;
+            }
+        } else {
+            if (pos + sz > nr) break;
+            if (off < ROM_MAX_SIZE) {
+                u32 write_len = sz;
+                if (off + write_len > ROM_MAX_SIZE) write_len = ROM_MAX_SIZE - off;
+                memcpy(rom + off, p + pos, write_len);
+                if (off + write_len > max_end) max_end = off + write_len;
+            }
+            pos += sz;
+        }
+    }
+    free(p);
+    if (applied) {
+        *io_size = max_end;
+        return 1;
+    }
+    return 0;
 }
 
 int rom_load_file(const char *path, char *err_buf, size_t err_cap) {
@@ -456,10 +692,18 @@ int rom_load_file(const char *path, char *err_buf, size_t err_cap) {
     free(buf);
 
     g_rom_size = (u32)sz;
-    g_rom_crc32 = crc;
-    g_rom_recomp_match = (crc == g_recomp_rom_crc32) ? 1 : 0;
+    g_rom_ips_applied = 0;
+    if (try_apply_sibling_ips(path, g_rom_data, &g_rom_size)) {
+        g_rom_ips_applied = 1;
+        g_rom_crc32 = rom_crc32(g_rom_data, g_rom_size);
+        g_rom_recomp_match = 0;
+    } else {
+        g_rom_crc32 = crc;
+        g_rom_recomp_match = (crc == g_recomp_rom_crc32) ? 1 : 0;
+    }
     g_rom_region_byte = detect_region_byte(g_rom_data);
     rom_detect_patches(g_rom_data, g_rom_size, &g_rom_patches);
+    rom_extract_ui_assets(g_rom_data, g_rom_size);
 
     char full_path[512];
     DWORD n = GetFullPathNameA(path, (DWORD)sizeof(full_path), full_path, NULL);
@@ -479,7 +723,7 @@ static int is_obviously_non_rom_ext(const char *name) {
     static const char *skip[] = {
         ".exe", ".dll", ".pdb", ".obj", ".lib", ".res", ".exp",
         ".c", ".h", ".cpp", ".py", ".bat", ".cmd", ".ps1", ".sh",
-        ".ini", ".txt", ".md5", ".sha", ".log", ".json", ".xml",
+        ".ini", ".txt", ".md5", ".sha", ".log", ".json", ".xml", ".ips",
         ".ksv", ".png", ".jpg", ".jpeg", ".bmp", ".ico", ".rc",
         ".zip", ".rar", ".7z", ".lnk", ".url", NULL
     };

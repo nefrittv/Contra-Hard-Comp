@@ -1,6 +1,8 @@
 #include "ui_overlay.h"
 #include "savestate.h"
+#include "rom_loader.h"
 #include <stdio.h>
+#include <string.h>
 
 const ResPreset g_res_presets[RES_PRESET_COUNT] = {
     { 1366,  768, "1366x768 (WXGA)" },
@@ -10,19 +12,33 @@ const ResPreset g_res_presets[RES_PRESET_COUNT] = {
     { 3840, 2160, "3840x2160 (4K)"  }
 };
 
-static const char *s_bind_names[KEY_BIND_COUNT] = {
-    "UP",
-    "DOWN",
-    "LEFT",
-    "RIGHT",
-    "A  (Weapon / Lock)",
-    "B  (Shoot / Fire)",
-    "C  (Jump)",
-    "X  (6-Btn)",
-    "Y  (6-Btn)",
-    "Z  (6-Btn)",
-    "START",
-    "MODE"
+static const char *s_tab_labels[TAB_COUNT] = {
+    "GAME",
+    "GAMEPLAY",
+    "VIDEO/AUDIO",
+    "CONTROLS",
+    "NETPLAY"
+};
+
+static const char *s_bind_short[KEY_BIND_COUNT] = {
+    "UP", "DOWN", "LEFT", "RIGHT",
+    "A", "B", "C", "X", "Y", "Z",
+    "START", "MODE"
+};
+
+static const char *s_bind_roles[KEY_BIND_COUNT] = {
+    "UP    - Move / Aim Up",
+    "DOWN  - Crouch / Aim Down",
+    "LEFT  - Move / Aim Left",
+    "RIGHT - Move / Aim Right",
+    "A     - Switch Weapon / Lock",
+    "B     - Shoot / Fire",
+    "C     - Jump / Double-Jump",
+    "X     - 6-Button Extra",
+    "Y     - 6-Button Extra",
+    "Z     - 6-Button Extra",
+    "START - Start / Pause / Skip",
+    "MODE  - Fix Aim / Select"
 };
 
 /* Clean 8x8 monochrome bitmap font for ASCII 0x20..0x7E */
@@ -125,38 +141,46 @@ static const u8 s_font8x8[96][8] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 };
 
-enum MainMenuItems {
-    MI_RESUME = 0,
-    MI_ROM_INSERT,
-    MI_ROM_EJECT,
-    MI_CONTROLS,
-    MI_LIFE_MODE,
-    MI_UNLIM_CONT,
-    MI_RES,
-    MI_FULLSCREEN,
-    MI_ASPECT,
-    MI_FILTER,
-    MI_AUDIO_MODE,
-    MI_GUNFIRE_SFX,
-    MI_VOLUME,
-    MI_SAVE_SLOT,
-    MI_SAVE_NOW,
-    MI_LOAD_NOW,
-    MI_ONLINE_CODE,
-    MI_ONLINE_CREATE,
-    MI_ONLINE_JOIN,
-    MI_LAN_HOST,
-    MI_LAN_SCAN,
-    MI_LAN_IP,
-    MI_LAN_JOIN,
-    MI_LAN_DISC,
-    MI_LAN_DELAY,
-    MI_SPRITE_LIMIT,
-    MI_HUD,
-    MI_RESET,
-    MI_EXIT,
-    MI_COUNT
+/* Per-tab item indices */
+enum GameItems {
+    GI_RESUME = 0, GI_ROM_INSERT, GI_ROM_EJECT, GI_SAVE_SLOT,
+    GI_SAVE_NOW, GI_LOAD_NOW, GI_RESET, GI_EXIT, GI_COUNT
 };
+
+enum GameplayItems {
+    PI_LIFE_MODE = 0, PI_UNLIM_CONT, PI_START_LIVES,
+    PI_SAME_CHAR, PI_SKIP_SCENES, PI_SPRITE_LIMIT, PI_COUNT
+};
+
+enum VideoAudioItems {
+    VI_RES = 0, VI_FULLSCREEN, VI_ASPECT, VI_FILTER,
+    VI_AUDIO_MODE, VI_GUNFIRE_SFX, VI_VOLUME, VI_HUD, VI_COUNT
+};
+
+enum CtrlItems {
+    CI_PLAYER = 0, CI_DEVICE, CI_PRESET,
+    CI_BIND_0,
+    CI_BIND_LAST = CI_BIND_0 + KEY_BIND_COUNT - 1,
+    CI_RESET_DEFAULTS,
+    CI_COUNT
+};
+
+enum NetItems {
+    NI_ROOM_CODE = 0, NI_ONLINE_CREATE, NI_ONLINE_JOIN,
+    NI_LAN_HOST, NI_LAN_SCAN, NI_LAN_IP, NI_LAN_JOIN,
+    NI_LAN_DELAY, NI_LAN_DISC, NI_COUNT
+};
+
+static int tab_item_count(int tab) {
+    switch (tab) {
+        case TAB_GAME:        return GI_COUNT;
+        case TAB_GAMEPLAY:    return PI_COUNT;
+        case TAB_VIDEO_AUDIO: return VI_COUNT;
+        case TAB_CONTROLS:    return CI_COUNT;
+        case TAB_NETPLAY:     return NI_COUNT;
+        default:              return GI_COUNT;
+    }
+}
 
 /* Launcher Screen buttons (when no cartridge is inserted) */
 enum LauncherItems {
@@ -167,57 +191,134 @@ enum LauncherItems {
     LI_COUNT
 };
 
-/* Shared Launcher button geometry (640x360 UI coordinate space) */
-#define L_SLOT_X  76
-#define L_SLOT_Y  44
-#define L_SLOT_W 488
-#define L_SLOT_H 104
+/* Launcher geometry */
+#define L_SLOT_X   76
+#define L_SLOT_Y   44
+#define L_SLOT_W  488
+#define L_SLOT_H  104
+#define L_BTN_X   120
+#define L_BTN_Y0  176
+#define L_BTN_W   400
+#define L_BTN_H    24
+#define L_BTN_STEP 27
 
-#define L_BTN_X  120
-#define L_BTN_Y0 178
-#define L_BTN_W  400
-#define L_BTN_H   24
-#define L_BTN_STEP 28
+/* Tab bar geometry */
+static const int s_tab_x[TAB_COUNT] = { 16, 138, 260, 386, 508 };
+static const int s_tab_w[TAB_COUNT] = { 118, 118, 122, 118, 116 };
+#define TAB_BAR_Y 28
+#define TAB_BAR_H 20
 
-#define MAIN_MENU_VISIBLE_ROWS 20
+/* Visual Sega Genesis 6-Button Controller geometry (inside right panel x=322..620) */
+typedef struct PadBtnHit {
+    int kb_idx;
+    int x, y, w, h;
+} PadBtnHit;
 
-/* Controls Submenu items (pages 1 & 2) */
-enum CtrlMenuItems {
-    CI_BACK = 0,
-    CI_PLAYER_TAB,
-    CI_GAMEPAD_LAYOUT,
-    CI_BIND_0, /* 0..11 -> UP..MODE */
-    CI_BIND_LAST = CI_BIND_0 + KEY_BIND_COUNT - 1,
-    CI_RESET_DEFAULTS,
-    CI_COUNT
+static const PadBtnHit s_pad_hits[KEY_BIND_COUNT] = {
+    { KB_UP,    387, 112, 16, 18 },
+    { KB_DOWN,  387, 142, 16, 18 },
+    { KB_LEFT,  371, 128, 18, 16 },
+    { KB_RIGHT, 401, 128, 18, 16 },
+    { KB_A,     518, 142, 20, 20 },
+    { KB_B,     540, 135, 20, 20 },
+    { KB_C,     561, 128, 20, 20 },
+    { KB_X,     516, 119, 16, 16 },
+    { KB_Y,     537, 111, 16, 16 },
+    { KB_Z,     557, 107, 16, 16 },
+    { KB_START, 454, 130, 34, 12 },
+    { KB_MODE,  524,  74, 44, 13 }
 };
 
-void ui_set_default_keys(AppConfig *cfg) {
-    cfg->keys_p1[KB_UP]    = VK_UP;
-    cfg->keys_p1[KB_DOWN]  = VK_DOWN;
-    cfg->keys_p1[KB_LEFT]  = VK_LEFT;
-    cfg->keys_p1[KB_RIGHT] = VK_RIGHT;
-    cfg->keys_p1[KB_A]     = 'Z';
-    cfg->keys_p1[KB_B]     = 'X';
-    cfg->keys_p1[KB_C]     = 'C';
-    cfg->keys_p1[KB_X]     = 'A';
-    cfg->keys_p1[KB_Y]     = 'S';
-    cfg->keys_p1[KB_Z]     = 'D';
-    cfg->keys_p1[KB_START] = VK_RETURN;
-    cfg->keys_p1[KB_MODE]  = VK_RSHIFT;
+void ui_apply_kb_preset(AppConfig *cfg, int player, int preset) {
+    if (player == 0) {
+        cfg->kb_preset_p1 = preset;
+        if (preset == 0) { /* Classic Arrows + Z/X/C */
+            cfg->keys_p1[KB_UP]    = VK_UP;
+            cfg->keys_p1[KB_DOWN]  = VK_DOWN;
+            cfg->keys_p1[KB_LEFT]  = VK_LEFT;
+            cfg->keys_p1[KB_RIGHT] = VK_RIGHT;
+            cfg->keys_p1[KB_A]     = 'Z';
+            cfg->keys_p1[KB_B]     = 'X';
+            cfg->keys_p1[KB_C]     = 'C';
+            cfg->keys_p1[KB_X]     = 'A';
+            cfg->keys_p1[KB_Y]     = 'S';
+            cfg->keys_p1[KB_Z]     = 'D';
+            cfg->keys_p1[KB_START] = VK_RETURN;
+            cfg->keys_p1[KB_MODE]  = VK_RSHIFT;
+        } else { /* Modern PC WASD + J/K/L */
+            cfg->keys_p1[KB_UP]    = 'W';
+            cfg->keys_p1[KB_DOWN]  = 'S';
+            cfg->keys_p1[KB_LEFT]  = 'A';
+            cfg->keys_p1[KB_RIGHT] = 'D';
+            cfg->keys_p1[KB_A]     = 'L';
+            cfg->keys_p1[KB_B]     = 'J';
+            cfg->keys_p1[KB_C]     = 'K';
+            cfg->keys_p1[KB_X]     = 'U';
+            cfg->keys_p1[KB_Y]     = 'I';
+            cfg->keys_p1[KB_Z]     = 'O';
+            cfg->keys_p1[KB_START] = VK_RETURN;
+            cfg->keys_p1[KB_MODE]  = VK_SHIFT;
+        }
+    } else {
+        cfg->kb_preset_p2 = preset;
+        if (preset == 0) { /* Classic IJKL */
+            cfg->keys_p2[KB_UP]    = 'I';
+            cfg->keys_p2[KB_DOWN]  = 'K';
+            cfg->keys_p2[KB_LEFT]  = 'J';
+            cfg->keys_p2[KB_RIGHT] = 'L';
+            cfg->keys_p2[KB_A]     = 'U';
+            cfg->keys_p2[KB_B]     = 'O';
+            cfg->keys_p2[KB_C]     = 'P';
+            cfg->keys_p2[KB_X]     = '7';
+            cfg->keys_p2[KB_Y]     = '8';
+            cfg->keys_p2[KB_Z]     = '9';
+            cfg->keys_p2[KB_START] = 'Y';
+            cfg->keys_p2[KB_MODE]  = 'H';
+        } else { /* Numpad */
+            cfg->keys_p2[KB_UP]    = VK_NUMPAD8;
+            cfg->keys_p2[KB_DOWN]  = VK_NUMPAD5;
+            cfg->keys_p2[KB_LEFT]  = VK_NUMPAD4;
+            cfg->keys_p2[KB_RIGHT] = VK_NUMPAD6;
+            cfg->keys_p2[KB_A]     = VK_NUMPAD1;
+            cfg->keys_p2[KB_B]     = VK_NUMPAD2;
+            cfg->keys_p2[KB_C]     = VK_NUMPAD3;
+            cfg->keys_p2[KB_X]     = VK_NUMPAD7;
+            cfg->keys_p2[KB_Y]     = VK_NUMPAD9;
+            cfg->keys_p2[KB_Z]     = VK_ADD;
+            cfg->keys_p2[KB_START] = VK_NUMPAD0;
+            cfg->keys_p2[KB_MODE]  = VK_DECIMAL;
+        }
+    }
+}
 
-    cfg->keys_p2[KB_UP]    = 'I';
-    cfg->keys_p2[KB_DOWN]  = 'K';
-    cfg->keys_p2[KB_LEFT]  = 'J';
-    cfg->keys_p2[KB_RIGHT] = 'L';
-    cfg->keys_p2[KB_A]     = 'U';
-    cfg->keys_p2[KB_B]     = 'O';
-    cfg->keys_p2[KB_C]     = 'P';
-    cfg->keys_p2[KB_X]     = '7';
-    cfg->keys_p2[KB_Y]     = '8';
-    cfg->keys_p2[KB_Z]     = '9';
-    cfg->keys_p2[KB_START] = 'Y';
-    cfg->keys_p2[KB_MODE]  = 'H';
+void ui_apply_gp_preset(AppConfig *cfg, int player, GamepadLayout layout) {
+    int *gp = (player == 0) ? cfg->gp_binds_p1 : cfg->gp_binds_p2;
+    cfg->gamepad_layout = layout;
+    gp[KB_UP]    = GP_BTN_DPAD_UP;
+    gp[KB_DOWN]  = GP_BTN_DPAD_DOWN;
+    gp[KB_LEFT]  = GP_BTN_DPAD_LEFT;
+    gp[KB_RIGHT] = GP_BTN_DPAD_RIGHT;
+    if (layout == GP_LAYOUT_CLASSIC_GENESIS) {
+        gp[KB_A] = GP_BTN_X;
+        gp[KB_B] = GP_BTN_A;
+        gp[KB_C] = GP_BTN_B;
+    } else {
+        gp[KB_A] = GP_BTN_B;
+        gp[KB_B] = GP_BTN_X;
+        gp[KB_C] = GP_BTN_A;
+    }
+    gp[KB_X]     = GP_BTN_LB;
+    gp[KB_Y]     = GP_BTN_Y;
+    gp[KB_Z]     = GP_BTN_RB;
+    gp[KB_START] = GP_BTN_START;
+    gp[KB_MODE]  = GP_BTN_BACK;
+}
+
+void ui_set_default_keys(AppConfig *cfg) {
+    ui_apply_kb_preset(cfg, 0, 0);
+    ui_apply_kb_preset(cfg, 1, 0);
+    ui_apply_gp_preset(cfg, 0, GP_LAYOUT_CLASSIC_GENESIS);
+    ui_apply_gp_preset(cfg, 1, GP_LAYOUT_CLASSIC_GENESIS);
 }
 
 void ui_vk_name(int vk, char *out, size_t cap) {
@@ -234,29 +335,31 @@ void ui_vk_name(int vk, char *out, size_t cap) {
         return;
     }
     switch (vk) {
-        case VK_UP:       snprintf(out, cap, "UP"); break;
-        case VK_DOWN:     snprintf(out, cap, "DOWN"); break;
-        case VK_LEFT:     snprintf(out, cap, "LEFT"); break;
-        case VK_RIGHT:    snprintf(out, cap, "RIGHT"); break;
-        case VK_RETURN:   snprintf(out, cap, "ENTER"); break;
-        case VK_SPACE:    snprintf(out, cap, "SPACE"); break;
-        case VK_TAB:      snprintf(out, cap, "TAB"); break;
-        case VK_BACK:     snprintf(out, cap, "BKSP"); break;
-        case VK_SHIFT:    snprintf(out, cap, "SHIFT"); break;
-        case VK_LSHIFT:   snprintf(out, cap, "LSHIFT"); break;
-        case VK_RSHIFT:   snprintf(out, cap, "RSHIFT"); break;
-        case VK_CONTROL:  snprintf(out, cap, "CTRL"); break;
-        case VK_LCONTROL: snprintf(out, cap, "LCTRL"); break;
-        case VK_RCONTROL: snprintf(out, cap, "RCTRL"); break;
-        case VK_MENU:     snprintf(out, cap, "ALT"); break;
-        case VK_LMENU:    snprintf(out, cap, "LALT"); break;
-        case VK_RMENU:    snprintf(out, cap, "RALT"); break;
-        case VK_INSERT:   snprintf(out, cap, "INS"); break;
-        case VK_DELETE:   snprintf(out, cap, "DEL"); break;
-        case VK_HOME:     snprintf(out, cap, "HOME"); break;
-        case VK_END:      snprintf(out, cap, "END"); break;
-        case VK_PRIOR:    snprintf(out, cap, "PGUP"); break;
-        case VK_NEXT:     snprintf(out, cap, "PGDN"); break;
+        case VK_UP:         snprintf(out, cap, "UP"); break;
+        case VK_DOWN:       snprintf(out, cap, "DOWN"); break;
+        case VK_LEFT:       snprintf(out, cap, "LEFT"); break;
+        case VK_RIGHT:      snprintf(out, cap, "RIGHT"); break;
+        case VK_RETURN:     snprintf(out, cap, "ENTER"); break;
+        case VK_SPACE:      snprintf(out, cap, "SPACE"); break;
+        case VK_TAB:        snprintf(out, cap, "TAB"); break;
+        case VK_BACK:       snprintf(out, cap, "BKSP"); break;
+        case VK_SHIFT:      snprintf(out, cap, "SHIFT"); break;
+        case VK_LSHIFT:     snprintf(out, cap, "LSHIFT"); break;
+        case VK_RSHIFT:     snprintf(out, cap, "RSHIFT"); break;
+        case VK_CONTROL:    snprintf(out, cap, "CTRL"); break;
+        case VK_LCONTROL:   snprintf(out, cap, "LCTRL"); break;
+        case VK_RCONTROL:   snprintf(out, cap, "RCTRL"); break;
+        case VK_MENU:       snprintf(out, cap, "ALT"); break;
+        case VK_LMENU:      snprintf(out, cap, "LALT"); break;
+        case VK_RMENU:      snprintf(out, cap, "RALT"); break;
+        case VK_INSERT:     snprintf(out, cap, "INS"); break;
+        case VK_DELETE:     snprintf(out, cap, "DEL"); break;
+        case VK_HOME:       snprintf(out, cap, "HOME"); break;
+        case VK_END:        snprintf(out, cap, "END"); break;
+        case VK_PRIOR:      snprintf(out, cap, "PGUP"); break;
+        case VK_NEXT:       snprintf(out, cap, "PGDN"); break;
+        case VK_ADD:        snprintf(out, cap, "NUM+"); break;
+        case VK_DECIMAL:    snprintf(out, cap, "NUM."); break;
         case VK_OEM_COMMA:  snprintf(out, cap, ","); break;
         case VK_OEM_PERIOD: snprintf(out, cap, "."); break;
         case VK_OEM_1:      snprintf(out, cap, ";"); break;
@@ -266,10 +369,33 @@ void ui_vk_name(int vk, char *out, size_t cap) {
         case VK_OEM_7:      snprintf(out, cap, "'"); break;
         case VK_OEM_MINUS:  snprintf(out, cap, "-"); break;
         case VK_OEM_PLUS:   snprintf(out, cap, "="); break;
-        default:            snprintf(out, cap, "KEY_%02X", vk & 0xFF); break;
+        default:            snprintf(out, cap, "KEY%02X", vk & 0xFF); break;
     }
 }
 
+void ui_gp_btn_name(int gp_btn, char *out, size_t cap) {
+    switch (gp_btn) {
+        case GP_BTN_DPAD_UP:    snprintf(out, cap, "D-UP"); break;
+        case GP_BTN_DPAD_DOWN:  snprintf(out, cap, "D-DN"); break;
+        case GP_BTN_DPAD_LEFT:  snprintf(out, cap, "D-LT"); break;
+        case GP_BTN_DPAD_RIGHT: snprintf(out, cap, "D-RT"); break;
+        case GP_BTN_A:          snprintf(out, cap, "GP:A"); break;
+        case GP_BTN_B:          snprintf(out, cap, "GP:B"); break;
+        case GP_BTN_X:          snprintf(out, cap, "GP:X"); break;
+        case GP_BTN_Y:          snprintf(out, cap, "GP:Y"); break;
+        case GP_BTN_LB:         snprintf(out, cap, "LB"); break;
+        case GP_BTN_RB:         snprintf(out, cap, "RB"); break;
+        case GP_BTN_LT:         snprintf(out, cap, "LT"); break;
+        case GP_BTN_RT:         snprintf(out, cap, "RT"); break;
+        case GP_BTN_START:      snprintf(out, cap, "START"); break;
+        case GP_BTN_BACK:       snprintf(out, cap, "BACK"); break;
+        case GP_BTN_L3:         snprintf(out, cap, "L3"); break;
+        case GP_BTN_R3:         snprintf(out, cap, "R3"); break;
+        default:                snprintf(out, cap, "NONE"); break;
+    }
+}
+
+/* ===== Minimal 2D Drawing Primitives ===== */
 static void fill_rect(u32 *fb, int x, int y, int w, int h, u32 col) {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
@@ -288,14 +414,100 @@ static void draw_border(u32 *fb, int x, int y, int w, int h, u32 col) {
     fill_rect(fb, x + w - 1, y, 1, h, col);
 }
 
+static void fill_circle(u32 *fb, int cx, int cy, int r, u32 col) {
+    int r2 = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= UI_TEX_H) continue;
+        for (int dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy <= r2) {
+                int px = cx + dx;
+                if (px >= 0 && px < UI_TEX_W) fb[py * UI_TEX_W + px] = col;
+            }
+        }
+    }
+}
+
+static void draw_circle_ring(u32 *fb, int cx, int cy, int r_out, int r_in, u32 col) {
+    int o2 = r_out * r_out, i2 = r_in * r_in;
+    for (int dy = -r_out; dy <= r_out; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= UI_TEX_H) continue;
+        for (int dx = -r_out; dx <= r_out; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= o2 && d2 >= i2) {
+                int px = cx + dx;
+                if (px >= 0 && px < UI_TEX_W) fb[py * UI_TEX_W + px] = col;
+            }
+        }
+    }
+}
+
+static void fill_round_rect(u32 *fb, int x, int y, int w, int h, int r, u32 col) {
+    fill_rect(fb, x + r, y, w - 2 * r, h, col);
+    fill_rect(fb, x, y + r, r, h - 2 * r, col);
+    fill_rect(fb, x + w - r, y + r, r, h - 2 * r, col);
+    fill_circle(fb, x + r, y + r, r, col);
+    fill_circle(fb, x + w - r - 1, y + r, r, col);
+    fill_circle(fb, x + r, y + h - r - 1, r, col);
+    fill_circle(fb, x + w - r - 1, y + h - r - 1, r, col);
+}
+
+static const u8 *ui_get_glyph(u8 ch) {
+    if (ch < 32 || ch > 126) ch = '?';
+    if (rom_is_loaded() && g_rom_ui_assets.has_font) {
+        return g_rom_ui_assets.font_8x8[ch - 32];
+    }
+    return s_font8x8[ch - 32];
+}
+
+static u32 darken_rgb(u32 col, int delta) {
+    int a = (int)((col >> 24) & 0xFFu);
+    int r = (int)((col >> 16) & 0xFFu) - delta;
+    int g = (int)((col >> 8) & 0xFFu) - delta;
+    int b = (int)(col & 0xFFu) - delta;
+    if (r < 0) r = 0;
+    if (g < 0) g = 0;
+    if (b < 0) b = 0;
+    return ((u32)a << 24) | ((u32)r << 16) | ((u32)g << 8) | (u32)b;
+}
+
+static void draw_bevel_panel(u32 *fb, int x, int y, int w, int h,
+                             u32 bg, u32 hi, u32 lo, int rivets) {
+    u32 bg_alt = darken_rgb(bg, 4);
+    for (int py = y; py < y + h; py++) {
+        if (py < 0 || py >= UI_TEX_H) continue;
+        u32 col = (((py - y) / 2) & 1) ? bg_alt : bg;
+        int x0 = (x < 0) ? 0 : x;
+        int x1 = (x + w > UI_TEX_W) ? UI_TEX_W : x + w;
+        u32 *row = fb + py * UI_TEX_W;
+        for (int px = x0; px < x1; px++) row[px] = col;
+    }
+    /* Inner dark seam */
+    if (w > 2 && h > 2) draw_border(fb, x + 1, y + 1, w - 2, h - 2, 0xFF10151Eu);
+    /* Outer 3D steel bevel: top & left highlight, bottom & right shadow */
+    fill_rect(fb, x, y, w, 1, hi);
+    fill_rect(fb, x, y, 1, h, hi);
+    fill_rect(fb, x, y + h - 1, w, 1, lo);
+    fill_rect(fb, x + w - 1, y, 1, h, lo);
+
+    if (rivets && w >= 20 && h >= 20) {
+        const int rx[4] = { x + 4, x + w - 6, x + 4, x + w - 6 };
+        const int ry[4] = { y + 4, y + 4, y + h - 6, y + h - 6 };
+        for (int i = 0; i < 4; i++) {
+            fill_rect(fb, rx[i], ry[i], 2, 2, 0xFF5A6B82u);
+            fill_rect(fb, rx[i], ry[i], 1, 1, 0xFF9AB0C8u);
+            fill_rect(fb, rx[i] + 1, ry[i] + 1, 1, 1, 0xFF0A0E14u);
+        }
+    }
+}
+
 static void draw_text_clipped(u32 *fb, int x, int y, int max_x, const char *s, u32 col) {
     if (max_x > UI_TEX_W) max_x = UI_TEX_W;
     int cx = x;
     while (*s) {
         if (cx + 8 > max_x) break;
-        u8 ch = (u8)*s++;
-        if (ch < 32 || ch > 126) ch = '?';
-        const u8 *glyph = s_font8x8[ch - 32];
+        const u8 *glyph = ui_get_glyph((u8)*s++);
         for (int row = 0; row < 8; row++) {
             int py = y + row;
             if (py < 0 || py >= UI_TEX_H) continue;
@@ -303,9 +515,20 @@ static void draw_text_clipped(u32 *fb, int x, int y, int max_x, const char *s, u
             for (int bit = 0; bit < 8; bit++) {
                 if (bits & (1u << bit)) {
                     int px = cx + bit;
-                    if (px >= 0 && px < max_x) {
-                        fb[py * UI_TEX_W + px] = col;
+                    if (px + 1 >= 0 && px + 1 < max_x && py + 1 < UI_TEX_H) {
+                        fb[(py + 1) * UI_TEX_W + (px + 1)] = 0xFF07090Eu;
                     }
+                }
+            }
+        }
+        for (int row = 0; row < 8; row++) {
+            int py = y + row;
+            if (py < 0 || py >= UI_TEX_H) continue;
+            u8 bits = glyph[row];
+            for (int bit = 0; bit < 8; bit++) {
+                if (bits & (1u << bit)) {
+                    int px = cx + bit;
+                    if (px >= 0 && px < max_x) fb[py * UI_TEX_W + px] = col;
                 }
             }
         }
@@ -317,33 +540,86 @@ static void draw_text(u32 *fb, int x, int y, const char *s, u32 col) {
     draw_text_clipped(fb, x, y, UI_TEX_W, s, col);
 }
 
-static void draw_info_box(u32 *fb, int x, int y, int w, int h,
-                          const char *tag, const char *line1, const char *line2) {
-    fill_rect(fb, x, y, w, h, 0xFF0A1B30u);
-    draw_border(fb, x, y, w, h, 0xFF2C8CC8u);
-    fill_rect(fb, x + 1, y + 1, 3, h - 2, 0xFF40D8FFu);
-    int max_x = x + w - 8;
-    draw_text_clipped(fb, x + 10, y + 4, max_x, tag, 0xFF60E8FFu);
-    if (line1 && line1[0]) draw_text_clipped(fb, x + 10, y + 16, max_x, line1, 0xFFE8F4FFu);
-    if (line2 && line2[0]) draw_text_clipped(fb, x + 10, y + 28, max_x, line2, 0xFFA4C8E4u);
+static void draw_text_centered(u32 *fb, int x, int y, int w, const char *s, u32 col) {
+    int tw = (int)strlen(s) * 8;
+    draw_text_clipped(fb, x + (w - tw) / 2, y, x + w, s, col);
 }
 
-static void draw_text_2x(u32 *fb, int x, int y, const char *s, u32 col) {
+static void draw_text_right(u32 *fb, int right_x, int y, const char *s, u32 col) {
+    int tw = (int)strlen(s) * 8;
+    draw_text(fb, right_x - tw, y, s, col);
+}
+
+static void draw_text_metal(u32 *fb, int x, int y, const char *s,
+                            u32 col_top, u32 col_mid, u32 col_bot) {
     int cx = x;
     while (*s) {
-        u8 ch = (u8)*s++;
-        if (ch < 32 || ch > 126) ch = '?';
-        const u8 *glyph = s_font8x8[ch - 32];
+        if (cx + 8 > UI_TEX_W) break;
+        const u8 *glyph = ui_get_glyph((u8)*s++);
+        for (int row = 0; row < 8; row++) {
+            int py = y + row;
+            if (py < 0 || py >= UI_TEX_H) continue;
+            u8 bits = glyph[row];
+            for (int bit = 0; bit < 8; bit++) {
+                if (bits & (1u << bit)) {
+                    int px = cx + bit;
+                    if (px + 1 >= 0 && px + 1 < UI_TEX_W && py + 1 < UI_TEX_H) {
+                        fb[(py + 1) * UI_TEX_W + (px + 1)] = 0xFF06070Au;
+                    }
+                }
+            }
+        }
+        for (int row = 0; row < 8; row++) {
+            int py = y + row;
+            if (py < 0 || py >= UI_TEX_H) continue;
+            u32 rc = (row < 3) ? col_top : ((row < 5) ? col_mid : col_bot);
+            u8 bits = glyph[row];
+            for (int bit = 0; bit < 8; bit++) {
+                if (bits & (1u << bit)) {
+                    int px = cx + bit;
+                    if (px >= 0 && px < UI_TEX_W) fb[py * UI_TEX_W + px] = rc;
+                }
+            }
+        }
+        cx += 8;
+    }
+}
+
+static void draw_text_metal_2x(u32 *fb, int x, int y, const char *s,
+                               u32 col_top, u32 col_mid, u32 col_bot) {
+    int cx = x;
+    while (*s) {
+        const u8 *glyph = ui_get_glyph((u8)*s++);
         for (int row = 0; row < 8; row++) {
             u8 bits = glyph[row];
             for (int bit = 0; bit < 8; bit++) {
                 if (bits & (1u << bit)) {
-                    fill_rect(fb, cx + bit * 2, y + row * 2, 2, 2, col);
+                    fill_rect(fb, cx + bit * 2 + 2, y + row * 2 + 2, 2, 2, 0xFF050609u);
+                }
+            }
+        }
+        for (int row = 0; row < 8; row++) {
+            u32 rc = (row < 3) ? col_top : ((row < 5) ? col_mid : col_bot);
+            u8 bits = glyph[row];
+            for (int bit = 0; bit < 8; bit++) {
+                if (bits & (1u << bit)) {
+                    fill_rect(fb, cx + bit * 2, y + row * 2, 2, 2, rc);
                 }
             }
         }
         cx += 16;
     }
+}
+
+static void draw_info_box(u32 *fb, int x, int y, int w, int h,
+                          const char *tag, const char *line1, const char *line2) {
+    draw_bevel_panel(fb, x, y, w, h, 0xFF0F141Du, 0xFF4A5A70u, 0xFF070A0Fu, 0);
+    fill_rect(fb, x + 1, y + 1, 3, h - 2, 0xFFD82820u);
+    fill_rect(fb, x + 4, y + 1, 1, h - 2, 0xFFFFB830u);
+    int max_x = x + w - 8;
+    if (tag && tag[0]) draw_text_clipped(fb, x + 11, y + 4, max_x, tag, 0xFFFFC040u);
+    if (line1 && line1[0]) draw_text_clipped(fb, x + 11, y + 14, max_x, line1, 0xFFF0F4FAu);
+    if (line2 && line2[0]) draw_text_clipped(fb, x + 11, y + 24, max_x, line2, 0xFFA4B4C8u);
 }
 
 void ui_init(UIState *ui) {
@@ -361,14 +637,16 @@ void ui_set_launcher_status(UIState *ui, const char *msg, int is_err) {
     ui->launcher_status_is_err = is_err ? 1 : 0;
 }
 
+/* ===== Launcher Screen ===== */
 static UIAction launcher_trigger_item(UIState *ui, int idx) {
     switch (idx) {
         case LI_INSERT_ROM:  return UI_ACT_ROM_INSERT;
         case LI_SCAN_FOLDER: return UI_ACT_ROM_SCAN;
         case LI_SETTINGS:
             ui->menu_open = 1;
-            ui->page = 0;
-            ui->cursor = MI_RES;
+            ui->tab = TAB_GAMEPLAY;
+            ui->cursor = 0;
+            ui->rebinding_idx = -1;
             return UI_ACT_NONE;
         case LI_EXIT:        return UI_ACT_EXIT_GAME;
         default:             return UI_ACT_NONE;
@@ -393,7 +671,6 @@ UIAction ui_handle_launcher_key(UIState *ui, WPARAM vk) {
 }
 
 UIAction ui_handle_launcher_mouse(UIState *ui, int ux, int uy, int clicked) {
-    /* Clicking the visual Cartridge Slot directly opens Insert ROM dialog! */
     int in_slot = (ux >= L_SLOT_X && ux < L_SLOT_X + L_SLOT_W &&
                    uy >= L_SLOT_Y && uy < L_SLOT_Y + L_SLOT_H);
     ui->launcher_slot_hover = in_slot;
@@ -402,11 +679,9 @@ UIAction ui_handle_launcher_mouse(UIState *ui, int ux, int uy, int clicked) {
         if (clicked) return UI_ACT_ROM_INSERT;
         return UI_ACT_NONE;
     }
-
     for (int i = 0; i < LI_COUNT; i++) {
         int by = L_BTN_Y0 + i * L_BTN_STEP;
-        if (ux >= L_BTN_X && ux < L_BTN_X + L_BTN_W &&
-            uy >= by && uy < by + L_BTN_H) {
+        if (ux >= L_BTN_X && ux < L_BTN_X + L_BTN_W && uy >= by && uy < by + L_BTN_H) {
             ui->launcher_cursor = i;
             if (clicked) return launcher_trigger_item(ui, i);
             return UI_ACT_NONE;
@@ -415,48 +690,195 @@ UIAction ui_handle_launcher_mouse(UIState *ui, int ux, int uy, int clicked) {
     return UI_ACT_NONE;
 }
 
+/* ===== Text Entry & Rebinding ===== */
 void ui_handle_char(UIState *ui, AppConfig *cfg, char ch) {
-    if (!ui->menu_open || ui->page != 0) return;
+    if (!ui->menu_open || ui->tab != TAB_NETPLAY) return;
     if (ui->editing_room) {
         size_t len = strlen(cfg->room_code);
         if (ch == '\b') {
             if (len > 0) cfg->room_code[len - 1] = '\0';
         } else if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
             if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
-            if (len < 8) {
-                cfg->room_code[len] = ch;
-                cfg->room_code[len + 1] = '\0';
-            }
+            if (len < 8) { cfg->room_code[len] = ch; cfg->room_code[len + 1] = '\0'; }
         }
     } else if (ui->editing_ip) {
         size_t len = strlen(cfg->lan_ip);
         if (ch == '\b') {
             if (len > 0) cfg->lan_ip[len - 1] = '\0';
         } else if ((ch >= '0' && ch <= '9') || ch == '.') {
-            if (len < 15) {
-                cfg->lan_ip[len] = ch;
-                cfg->lan_ip[len + 1] = '\0';
-            }
+            if (len < 15) { cfg->lan_ip[len] = ch; cfg->lan_ip[len + 1] = '\0'; }
         }
     }
 }
 
+UIAction ui_handle_gamepad_bind(UIState *ui, AppConfig *cfg, int gp_btn, u32 now_ms) {
+    if (ui->tab != TAB_CONTROLS || ui->ctrl_device != 1 || ui->rebinding_idx < 0) return UI_ACT_NONE;
+    if (gp_btn == GP_BTN_NONE) return UI_ACT_NONE;
+    int *arr = (ui->ctrl_player == 0) ? cfg->gp_binds_p1 : cfg->gp_binds_p2;
+    arr[ui->rebinding_idx] = gp_btn;
+    char bn[24], msg[96];
+    ui_gp_btn_name(gp_btn, bn, sizeof(bn));
+    snprintf(msg, sizeof(msg), "BOUND P%d %s -> [%s]", ui->ctrl_player + 1, s_bind_short[ui->rebinding_idx], bn);
+    ui_toast(ui, now_ms, msg);
+    ui->rebinding_idx = -1;
+    return UI_ACT_SAVE_CONFIG;
+}
+
+static void switch_tab(UIState *ui, int new_tab) {
+    ui->tab = (new_tab + TAB_COUNT) % TAB_COUNT;
+    ui->cursor = 0;
+    ui->rebinding_idx = -1;
+    ui->editing_ip = 0;
+    ui->editing_room = 0;
+}
+
+static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay *np, int dir) {
+    if (ui->tab == TAB_GAME) {
+        switch (ui->cursor) {
+            case GI_RESUME:     if (dir == 0) ui->menu_open = 0; return UI_ACT_NONE;
+            case GI_ROM_INSERT: return (dir == 0) ? UI_ACT_ROM_INSERT : UI_ACT_NONE;
+            case GI_ROM_EJECT:  return (dir == 0) ? UI_ACT_ROM_EJECT : UI_ACT_NONE;
+            case GI_SAVE_SLOT:
+                cfg->save_slot = (cfg->save_slot + SAVESTATE_MAX_SLOTS + (dir ? dir : 1)) % SAVESTATE_MAX_SLOTS;
+                return UI_ACT_NONE;
+            case GI_SAVE_NOW:   return (dir == 0) ? UI_ACT_SAVE_STATE : UI_ACT_NONE;
+            case GI_LOAD_NOW:   return (dir == 0) ? UI_ACT_LOAD_STATE : UI_ACT_NONE;
+            case GI_RESET:      if (dir == 0) { ui->menu_open = 0; return UI_ACT_RESET_GAME; } return UI_ACT_NONE;
+            case GI_EXIT:       return (dir == 0) ? UI_ACT_EXIT_GAME : UI_ACT_NONE;
+        }
+    } else if (ui->tab == TAB_GAMEPLAY) {
+        switch (ui->cursor) {
+            case PI_LIFE_MODE:    cfg->jp_3hit_lifebar ^= 1; return UI_ACT_APPLY_GAMEPLAY;
+            case PI_UNLIM_CONT:   cfg->jp_unlim_cont ^= 1; return UI_ACT_APPLY_GAMEPLAY;
+            case PI_START_LIVES: {
+                int step = dir ? dir : 1;
+                int lv = cfg->starting_lives + step;
+                if (lv > 5) lv = 3;
+                if (lv < 3) lv = 5;
+                cfg->starting_lives = lv;
+                return UI_ACT_APPLY_GAMEPLAY;
+            }
+            case PI_SAME_CHAR:    cfg->same_char_2p ^= 1; return UI_ACT_APPLY_GAMEPLAY;
+            case PI_SKIP_SCENES:  cfg->skip_cutscenes ^= 1; return UI_ACT_APPLY_GAMEPLAY;
+            case PI_SPRITE_LIMIT: cfg->no_sprite_limit ^= 1; return UI_ACT_APPLY_VIDEO;
+        }
+    } else if (ui->tab == TAB_VIDEO_AUDIO) {
+        int step = dir ? dir : 1;
+        switch (ui->cursor) {
+            case VI_RES:
+                cfg->res_index = (cfg->res_index + RES_PRESET_COUNT + step) % RES_PRESET_COUNT;
+                return UI_ACT_APPLY_VIDEO;
+            case VI_FULLSCREEN:
+                cfg->fullscreen ^= 1;
+                return UI_ACT_APPLY_VIDEO;
+            case VI_ASPECT:
+                cfg->aspect = (cfg->aspect == ASPECT_CLASSIC_4_3) ? ASPECT_STRETCH_FULL : ASPECT_CLASSIC_4_3;
+                return UI_ACT_APPLY_VIDEO;
+            case VI_FILTER:
+                cfg->filter = (VideoFilter)(((int)cfg->filter + 3 + step) % 3);
+                return UI_ACT_SAVE_CONFIG;
+            case VI_AUDIO_MODE:
+                cfg->audio_mono ^= 1;
+                return UI_ACT_SAVE_CONFIG;
+            case VI_GUNFIRE_SFX:
+                cfg->uninterrupted_gunfire ^= 1;
+                return UI_ACT_APPLY_VIDEO;
+            case VI_VOLUME:
+                if (dir == 0) cfg->volume = (cfg->volume + 10) % 110;
+                else {
+                    cfg->volume += dir * 10;
+                    if (cfg->volume < 0) cfg->volume = 0;
+                    if (cfg->volume > 100) cfg->volume = 100;
+                }
+                return UI_ACT_SAVE_CONFIG;
+            case VI_HUD:
+                cfg->show_hud ^= 1;
+                return UI_ACT_SAVE_CONFIG;
+        }
+    } else if (ui->tab == TAB_CONTROLS) {
+        switch (ui->cursor) {
+            case CI_PLAYER:
+                ui->ctrl_player ^= 1;
+                return UI_ACT_NONE;
+            case CI_DEVICE:
+                ui->ctrl_device ^= 1;
+                return UI_ACT_NONE;
+            case CI_PRESET:
+                if (ui->ctrl_device == 0) {
+                    int *pr = (ui->ctrl_player == 0) ? &cfg->kb_preset_p1 : &cfg->kb_preset_p2;
+                    int next = (*pr == 0) ? 1 : 0;
+                    ui_apply_kb_preset(cfg, ui->ctrl_player, next);
+                } else {
+                    GamepadLayout next = (cfg->gamepad_layout == GP_LAYOUT_CLASSIC_GENESIS)
+                                         ? GP_LAYOUT_MODERN_ACTION : GP_LAYOUT_CLASSIC_GENESIS;
+                    ui_apply_gp_preset(cfg, ui->ctrl_player, next);
+                }
+                return UI_ACT_SAVE_CONFIG;
+            case CI_RESET_DEFAULTS:
+                return (dir == 0) ? UI_ACT_RESET_KEYS : UI_ACT_NONE;
+            default:
+                if (dir == 0 && ui->cursor >= CI_BIND_0 && ui->cursor <= CI_BIND_LAST) {
+                    ui->rebinding_idx = ui->cursor - CI_BIND_0;
+                }
+                return UI_ACT_NONE;
+        }
+    } else if (ui->tab == TAB_NETPLAY) {
+        switch (ui->cursor) {
+            case NI_ROOM_CODE:     if (dir == 0) ui->editing_room = 1; return UI_ACT_NONE;
+            case NI_ONLINE_CREATE: return (dir == 0) ? UI_ACT_ONLINE_CREATE : UI_ACT_NONE;
+            case NI_ONLINE_JOIN:   return (dir == 0) ? UI_ACT_ONLINE_JOIN : UI_ACT_NONE;
+            case NI_LAN_HOST:      return (dir == 0) ? UI_ACT_LAN_HOST : UI_ACT_NONE;
+            case NI_LAN_SCAN:      return (dir == 0) ? UI_ACT_LAN_SCAN : UI_ACT_NONE;
+            case NI_LAN_IP:
+                if (dir == 0) {
+                    if (np->discovered_ip[0] && strcmp(cfg->lan_ip, np->discovered_ip) != 0) {
+                        snprintf(cfg->lan_ip, sizeof(cfg->lan_ip), "%s", np->discovered_ip);
+                    } else {
+                        ui->editing_ip = 1;
+                    }
+                }
+                return UI_ACT_NONE;
+            case NI_LAN_JOIN:      return (dir == 0) ? UI_ACT_LAN_JOIN : UI_ACT_NONE;
+            case NI_LAN_DELAY:
+                if (dir == 0) cfg->lan_delay = (cfg->lan_delay % 12) + 1;
+                else {
+                    cfg->lan_delay += dir;
+                    if (cfg->lan_delay < 1) cfg->lan_delay = 1;
+                    if (cfg->lan_delay > 12) cfg->lan_delay = 12;
+                }
+                return UI_ACT_SAVE_CONFIG;
+            case NI_LAN_DISC:      return (dir == 0) ? UI_ACT_LAN_DISCONNECT : UI_ACT_NONE;
+        }
+    }
+    return UI_ACT_NONE;
+}
+
 UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk, u32 now_ms) {
-    /* Interactive key capture in Controls submenu */
-    if (ui->page >= 1 && ui->rebinding_idx >= 0) {
+    /* Capture keyboard rebind immediately */
+    if (ui->tab == TAB_CONTROLS && ui->ctrl_device == 0 && ui->rebinding_idx >= 0) {
         if (vk == VK_ESCAPE) {
             ui->rebinding_idx = -1;
             ui_toast(ui, now_ms, "KEY BIND CANCELLED");
             return UI_ACT_NONE;
         }
-        int *arr = (ui->page == 1) ? cfg->keys_p1 : cfg->keys_p2;
+        int *arr = (ui->ctrl_player == 0) ? cfg->keys_p1 : cfg->keys_p2;
         arr[ui->rebinding_idx] = (int)vk;
+        if (ui->ctrl_player == 0) cfg->kb_preset_p1 = 2; /* Custom */
+        else cfg->kb_preset_p2 = 2;
         char kn[32], msg[96];
         ui_vk_name((int)vk, kn, sizeof(kn));
-        snprintf(msg, sizeof(msg), "BOUND P%d %s -> [%s]", ui->page, s_bind_names[ui->rebinding_idx], kn);
+        snprintf(msg, sizeof(msg), "BOUND P%d %s -> [%s]", ui->ctrl_player + 1, s_bind_short[ui->rebinding_idx], kn);
         ui_toast(ui, now_ms, msg);
         ui->rebinding_idx = -1;
         return UI_ACT_SAVE_CONFIG;
+    }
+
+    if (ui->tab == TAB_CONTROLS && ui->ctrl_device == 1 && ui->rebinding_idx >= 0) {
+        if (vk == VK_ESCAPE) {
+            ui->rebinding_idx = -1;
+            ui_toast(ui, now_ms, "GAMEPAD BIND CANCELLED");
+        }
+        return UI_ACT_NONE;
     }
 
     if (ui->editing_ip || ui->editing_room) {
@@ -467,674 +889,763 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
         return UI_ACT_NONE;
     }
 
-    /* Controls Submenu (page 1 = P1, page 2 = P2) */
-    if (ui->page >= 1) {
-        if (vk == VK_BACK) {
-            ui->page = 0;
-            ui->cursor = MI_CONTROLS;
-            return UI_ACT_NONE;
-        }
-        if (vk == VK_UP) {
-            ui->cursor = (ui->cursor + CI_COUNT - 1) % CI_COUNT;
-            return UI_ACT_NONE;
-        }
-        if (vk == VK_DOWN) {
-            ui->cursor = (ui->cursor + 1) % CI_COUNT;
-            return UI_ACT_NONE;
-        }
-        int dir = (vk == VK_LEFT) ? -1 : ((vk == VK_RIGHT) ? 1 : 0);
-        int confirm = (vk == VK_RETURN || vk == VK_SPACE);
-        if (dir != 0) {
-            if (ui->cursor == CI_PLAYER_TAB) {
-                ui->page = (ui->page == 1) ? 2 : 1;
-                return UI_ACT_NONE;
-            }
-            if (ui->cursor == CI_GAMEPAD_LAYOUT) {
-                cfg->gamepad_layout = (GamepadLayout)(((int)cfg->gamepad_layout + 1) % 2);
-                return UI_ACT_SAVE_CONFIG;
-            }
-        }
-        if (confirm) {
-            if (ui->cursor == CI_BACK) {
-                ui->page = 0;
-                ui->cursor = MI_CONTROLS;
-                return UI_ACT_NONE;
-            }
-            if (ui->cursor == CI_PLAYER_TAB) {
-                ui->page = (ui->page == 1) ? 2 : 1;
-                return UI_ACT_NONE;
-            }
-            if (ui->cursor == CI_GAMEPAD_LAYOUT) {
-                cfg->gamepad_layout = (GamepadLayout)(((int)cfg->gamepad_layout + 1) % 2);
-                return UI_ACT_SAVE_CONFIG;
-            }
-            if (ui->cursor >= CI_BIND_0 && ui->cursor <= CI_BIND_LAST) {
-                ui->rebinding_idx = ui->cursor - CI_BIND_0;
-                return UI_ACT_NONE;
-            }
-            if (ui->cursor == CI_RESET_DEFAULTS) {
-                return UI_ACT_RESET_KEYS;
-            }
-        }
-        return UI_ACT_NONE;
-    }
+    /* Switch tabs with Q / E / Tab */
+    if (vk == 'Q') { switch_tab(ui, ui->tab - 1); return UI_ACT_NONE; }
+    if (vk == 'E' || vk == VK_TAB) { switch_tab(ui, ui->tab + 1); return UI_ACT_NONE; }
 
-    /* Main Menu (page == 0) */
+    int count = tab_item_count(ui->tab);
     if (vk == VK_UP || vk == 'W') {
-        ui->cursor = (ui->cursor + MI_COUNT - 1) % MI_COUNT;
+        ui->cursor = (ui->cursor + count - 1) % count;
         return UI_ACT_NONE;
     }
     if (vk == VK_DOWN || vk == 'S') {
-        ui->cursor = (ui->cursor + 1) % MI_COUNT;
+        ui->cursor = (ui->cursor + 1) % count;
+        return UI_ACT_NONE;
+    }
+    if (vk == VK_LEFT || vk == 'A')  return activate_current_item(ui, cfg, np, -1);
+    if (vk == VK_RIGHT || vk == 'D') return activate_current_item(ui, cfg, np, 1);
+    if (vk == VK_RETURN || vk == VK_SPACE || vk == 'Z') return activate_current_item(ui, cfg, np, 0);
+    return UI_ACT_NONE;
+}
+
+/* Full mouse navigation for tabs, rows, and direct clicks on the visual Sega controller */
+UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
+                              int ux, int uy, int clicked, u32 now_ms) {
+    (void)now_ms;
+    if (!ui->menu_open || ui->rebinding_idx >= 0 || ui->editing_ip || ui->editing_room) {
         return UI_ACT_NONE;
     }
 
-    int dir = 0;
-    if (vk == VK_LEFT || vk == 'A') dir = -1;
-    if (vk == VK_RIGHT || vk == 'D') dir = 1;
-    int confirm = (vk == VK_RETURN || vk == VK_SPACE || vk == 'Z');
-
-    if (dir != 0) {
-        switch (ui->cursor) {
-            case MI_LIFE_MODE:
-                cfg->jp_3hit_lifebar ^= 1;
-                return UI_ACT_APPLY_GAMEPLAY;
-            case MI_UNLIM_CONT:
-                cfg->jp_unlim_cont ^= 1;
-                return UI_ACT_APPLY_GAMEPLAY;
-            case MI_RES:
-                cfg->res_index = (cfg->res_index + RES_PRESET_COUNT + dir) % RES_PRESET_COUNT;
-                return UI_ACT_APPLY_VIDEO;
-            case MI_FULLSCREEN:
-                cfg->fullscreen ^= 1;
-                return UI_ACT_APPLY_VIDEO;
-            case MI_ASPECT:
-                cfg->aspect = (cfg->aspect == ASPECT_CLASSIC_4_3) ? ASPECT_STRETCH_FULL : ASPECT_CLASSIC_4_3;
-                return UI_ACT_APPLY_VIDEO;
-            case MI_FILTER:
-                cfg->filter = (VideoFilter)(((int)cfg->filter + 3 + dir) % 3);
-                return UI_ACT_SAVE_CONFIG;
-            case MI_AUDIO_MODE:
-                cfg->audio_mono ^= 1;
-                return UI_ACT_SAVE_CONFIG;
-            case MI_GUNFIRE_SFX:
-                cfg->uninterrupted_gunfire ^= 1;
-                return UI_ACT_APPLY_VIDEO;
-            case MI_VOLUME:
-                cfg->volume += dir * 10;
-                if (cfg->volume < 0) cfg->volume = 0;
-                if (cfg->volume > 100) cfg->volume = 100;
-                return UI_ACT_SAVE_CONFIG;
-            case MI_SAVE_SLOT:
-                cfg->save_slot = (cfg->save_slot + SAVESTATE_MAX_SLOTS + dir) % SAVESTATE_MAX_SLOTS;
+    /* Tab bar clicks */
+    if (uy >= TAB_BAR_Y && uy < TAB_BAR_Y + TAB_BAR_H) {
+        for (int t = 0; t < TAB_COUNT; t++) {
+            if (ux >= s_tab_x[t] && ux < s_tab_x[t] + s_tab_w[t]) {
+                if (clicked) switch_tab(ui, t);
                 return UI_ACT_NONE;
-            case MI_LAN_DELAY:
-                cfg->lan_delay += dir;
-                if (cfg->lan_delay < 1) cfg->lan_delay = 1;
-                if (cfg->lan_delay > 12) cfg->lan_delay = 12;
-                return UI_ACT_SAVE_CONFIG;
-            case MI_SPRITE_LIMIT:
-                cfg->no_sprite_limit ^= 1;
-                return UI_ACT_APPLY_VIDEO;
-            case MI_HUD:
-                cfg->show_hud ^= 1;
-                return UI_ACT_SAVE_CONFIG;
+            }
         }
     }
 
-    if (confirm) {
-        switch (ui->cursor) {
-            case MI_RESUME:        ui->menu_open = 0; return UI_ACT_NONE;
-            case MI_ROM_INSERT:    return UI_ACT_ROM_INSERT;
-            case MI_ROM_EJECT:     return UI_ACT_ROM_EJECT;
-            case MI_CONTROLS:      ui->page = 1; ui->cursor = CI_BIND_0; ui->rebinding_idx = -1; return UI_ACT_NONE;
-            case MI_LIFE_MODE:     cfg->jp_3hit_lifebar ^= 1; return UI_ACT_APPLY_GAMEPLAY;
-            case MI_UNLIM_CONT:    cfg->jp_unlim_cont ^= 1; return UI_ACT_APPLY_GAMEPLAY;
-            case MI_RES:           cfg->res_index = (cfg->res_index + 1) % RES_PRESET_COUNT; return UI_ACT_APPLY_VIDEO;
-            case MI_FULLSCREEN:    cfg->fullscreen ^= 1; return UI_ACT_APPLY_VIDEO;
-            case MI_ASPECT:        cfg->aspect = (cfg->aspect == ASPECT_CLASSIC_4_3) ? ASPECT_STRETCH_FULL : ASPECT_CLASSIC_4_3; return UI_ACT_APPLY_VIDEO;
-            case MI_FILTER:        cfg->filter = (VideoFilter)(((int)cfg->filter + 1) % 3); return UI_ACT_SAVE_CONFIG;
-            case MI_AUDIO_MODE:    cfg->audio_mono ^= 1; return UI_ACT_SAVE_CONFIG;
-            case MI_GUNFIRE_SFX:   cfg->uninterrupted_gunfire ^= 1; return UI_ACT_APPLY_VIDEO;
-            case MI_VOLUME:        cfg->volume = (cfg->volume + 10) % 110; return UI_ACT_SAVE_CONFIG;
-            case MI_SAVE_SLOT:     cfg->save_slot = (cfg->save_slot + 1) % SAVESTATE_MAX_SLOTS; return UI_ACT_NONE;
-            case MI_SAVE_NOW:      return UI_ACT_SAVE_STATE;
-            case MI_LOAD_NOW:      return UI_ACT_LOAD_STATE;
-            case MI_ONLINE_CODE:   ui->editing_room = 1; return UI_ACT_NONE;
-            case MI_ONLINE_CREATE: return UI_ACT_ONLINE_CREATE;
-            case MI_ONLINE_JOIN:   return UI_ACT_ONLINE_JOIN;
-            case MI_LAN_HOST:      return UI_ACT_LAN_HOST;
-            case MI_LAN_SCAN:      return UI_ACT_LAN_SCAN;
-            case MI_LAN_IP:
-                if (np->discovered_ip[0] && strcmp(cfg->lan_ip, np->discovered_ip) != 0) {
-                    snprintf(cfg->lan_ip, sizeof(cfg->lan_ip), "%s", np->discovered_ip);
-                } else {
-                    ui->editing_ip = 1;
+    if (ui->tab == TAB_CONTROLS) {
+        /* Left controls list hit-testing */
+        if (ux >= 20 && ux < 314) {
+            for (int r = 0; r < 3; r++) {
+                int ry = 57 + r * 14;
+                if (uy >= ry && uy < ry + 13) {
+                    ui->cursor = r;
+                    if (clicked) return activate_current_item(ui, cfg, np, 0);
+                    return UI_ACT_NONE;
+                }
+            }
+            for (int i = 0; i < KEY_BIND_COUNT; i++) {
+                int ry = 103 + i * 14;
+                if (uy >= ry && uy < ry + 13) {
+                    ui->cursor = CI_BIND_0 + i;
+                    if (clicked) return activate_current_item(ui, cfg, np, 0);
+                    return UI_ACT_NONE;
+                }
+            }
+            if (uy >= 275 && uy < 290) {
+                ui->cursor = CI_RESET_DEFAULTS;
+                if (clicked) return activate_current_item(ui, cfg, np, 0);
+                return UI_ACT_NONE;
+            }
+        }
+        /* Direct clicks on the visual Sega Genesis 6-button controller! */
+        for (int i = 0; i < KEY_BIND_COUNT; i++) {
+            const PadBtnHit *b = &s_pad_hits[i];
+            if (ux >= b->x && ux < b->x + b->w && uy >= b->y && uy < b->y + b->h) {
+                ui->cursor = CI_BIND_0 + b->kb_idx;
+                if (clicked) {
+                    ui->rebinding_idx = b->kb_idx;
                 }
                 return UI_ACT_NONE;
-            case MI_LAN_JOIN:      return UI_ACT_LAN_JOIN;
-            case MI_LAN_DISC:      return UI_ACT_LAN_DISCONNECT;
-            case MI_LAN_DELAY:     cfg->lan_delay = (cfg->lan_delay % 12) + 1; return UI_ACT_SAVE_CONFIG;
-            case MI_SPRITE_LIMIT:  cfg->no_sprite_limit ^= 1; return UI_ACT_APPLY_VIDEO;
-            case MI_HUD:           cfg->show_hud ^= 1; return UI_ACT_SAVE_CONFIG;
-            case MI_RESET:         ui->menu_open = 0; return UI_ACT_RESET_GAME;
-            case MI_EXIT:          return UI_ACT_EXIT_GAME;
+            }
+        }
+        return UI_ACT_NONE;
+    }
+
+    /* Standard full-width tab rows */
+    int cnt = tab_item_count(ui->tab);
+    int row_h = (cnt >= 9) ? 22 : 25;
+    int y0 = (cnt >= 9) ? 58 : 62;
+    if (ux >= 26 && ux < 614) {
+        for (int i = 0; i < cnt; i++) {
+            int ry = y0 + i * row_h;
+            if (uy >= ry && uy < ry + row_h - 2) {
+                ui->cursor = i;
+                if (clicked) return activate_current_item(ui, cfg, np, 0);
+                return UI_ACT_NONE;
+            }
         }
     }
     return UI_ACT_NONE;
 }
 
-static void render_launcher_backdrop(u32 *fb, u32 now_ms) {
-    /* Sleek dark military-cyber gradient with subtle perspective grid */
-    for (int y = 0; y < UI_TEX_H; y++) {
-        int r = 6 + (y * 8) / UI_TEX_H;
-        int g = 10 + (y * 14) / UI_TEX_H;
-        int b = 22 + (y * 26) / UI_TEX_H;
-        u32 col = 0xFF000000u | ((u32)r << 16) | ((u32)g << 8) | (u32)b;
-        u32 *row = fb + y * UI_TEX_W;
-        for (int x = 0; x < UI_TEX_W; x++) row[x] = col;
-    }
-    int scroll = (int)((now_ms / 45u) % 24u);
-    for (int y = scroll; y < UI_TEX_H; y += 24) {
-        fill_rect(fb, 0, y, UI_TEX_W, 1, 0xFF10203Au);
-    }
-    for (int x = 16; x < UI_TEX_W; x += 32) {
-        fill_rect(fb, x, 0, 1, UI_TEX_H, 0xFF0E1C34u);
-    }
-    /* Accent top & bottom chrome rails */
-    fill_rect(fb, 0, 0, UI_TEX_W, 3, 0xFFFF6820u);
-    fill_rect(fb, 0, UI_TEX_H - 18, UI_TEX_W, 18, 0xFF08101Eu);
-    fill_rect(fb, 0, UI_TEX_H - 18, UI_TEX_W, 1, 0xFF286090u);
-}
-
+/* ===== Contextual Help Text ===== */
 static void get_launcher_help(int idx, int slot_hover, const char **l1, const char **l2) {
     if (slot_hover || idx == LI_INSERT_ROM) {
         *l1 = "Opens file browser to insert any Contra: Hard Corps ROM.";
-        *l2 = "Accepts any filename (.gen, .md, .bin, .smd, .rom).";
+        *l2 = "Auto-applies sibling .ips patches in memory if present.";
     } else if (idx == LI_SCAN_FOLDER) {
         *l1 = "Scans Contra Hard Comp folder and roms\\ subfolder automatically";
         *l2 = "for a valid Contra: Hard Corps / Probotector ROM file.";
     } else if (idx == LI_SETTINGS) {
-        *l1 = "Configure video resolution, aspect ratio, audio channels,";
-        *l2 = "keyboard bindings, gamepad layout, and online multiplayer.";
+        *l1 = "Open tabbed settings: gameplay rules, video/audio, controls,";
+        *l2 = "visual Sega 6-button controller mapper, and netplay.";
     } else {
         *l1 = "Saves settings to Contra Hard Comp.ini and closes the client.";
         *l2 = "Tip: You can also drag & drop a ROM file onto this window.";
     }
 }
 
-static void get_main_menu_help(int idx, int rom_loaded, const char **l1, const char **l2) {
-    switch (idx) {
-        case MI_RESUME:
-            *l1 = rom_loaded ? "Closes this menu and returns straight to gameplay."
-                             : "Closes settings and returns to the Cartridge Launcher.";
-            *l2 = "Shortcut: Press ESC or F1 (Gamepad: Back + Start).";
-            break;
-        case MI_ROM_INSERT:
-            *l1 = "Browse for a Contra: Hard Corps / Probotector ROM file.";
-            *l2 = "Supports any filename and .gen / .md / .bin / .smd formats.";
-            break;
-        case MI_ROM_EJECT:
-            *l1 = "Ejects the current cartridge and returns to the Launcher.";
-            *l2 = "Clears saved ROM path until you insert a cartridge again.";
-            break;
-        case MI_CONTROLS:
-            *l1 = "Rebind all 12 keyboard keys for Player 1 and Player 2,";
-            *l2 = "and switch between Classic Genesis and Modern gamepad maps.";
-            break;
-        case MI_LIFE_MODE:
-            *l1 = "ON: 3-hit lifebar + visual JP HUD pips on ANY ROM (US/EU/JP).";
-            *l2 = "OFF: 1-hit hardcore (no bar), even on the JP ROM!";
-            break;
-        case MI_UNLIM_CONT:
-            *l1 = "ON: infinite continues (JP style) on ANY ROM (US/EU/JP).";
-            *l2 = "OFF: 5 continues with counter -> Game Over, even on JP ROM!";
-            break;
-        case MI_RES:
-            *l1 = "Sets the windowed resolution from 1366x768 up to 4K.";
-            *l2 = "Press Left/Right or Enter to cycle resolution presets.";
-            break;
-        case MI_FULLSCREEN:
-            *l1 = "Switches between Windowed and Borderless Fullscreen mode.";
-            *l2 = "Shortcut: Press Alt + Enter at any time to toggle.";
-            break;
-        case MI_ASPECT:
-            *l1 = "Classic 4:3 keeps original Mega Drive screen proportions.";
-            *l2 = "Stretch 16:9 fills the entire widescreen display (Key: F4).";
-            break;
-        case MI_FILTER:
-            *l1 = "Sharp Bilinear: crisp pixels; Nearest: raw hard pixels;";
-            *l2 = "CRT Scanlines: retro television scanline overlay effect.";
-            break;
-        case MI_AUDIO_MODE:
-            *l1 = "Switches YM2612 + PSG output between Stereo and Mono.";
-            *l2 = "Shortcut: Press F9 during gameplay to toggle immediately.";
-            break;
-        case MI_GUNFIRE_SFX:
-            *l1 = "UNINTERRUPTED: dedicated synth chip so shots never cut out!";
-            *l2 = "Original Genesis: authentic hardware SFX channel stealing.";
-            break;
-        case MI_VOLUME:
-            *l1 = "Adjusts master sound volume from 0% (mute) to 100%.";
-            *l2 = "Use Left / Right arrows to change in 10% steps.";
-            break;
-        case MI_SAVE_SLOT:
-            *l1 = "Selects active save state slot (0 through 9).";
-            *l2 = "Shortcut: Press F6 during gameplay to cycle slots.";
-            break;
-        case MI_SAVE_NOW:
-            *l1 = "Instantly saves exact game state into the selected slot.";
-            *l2 = "Saved to saves\\slot_X.ksv (Shortcut: F5).";
-            break;
-        case MI_LOAD_NOW:
-            *l1 = "Restores gameplay from the selected save state slot.";
-            *l2 = "In Online/LAN co-op, Host loading syncs Player 2 (Key: F8).";
-            break;
-        case MI_ONLINE_CODE:
-            *l1 = "Shared room code for cross-country co-op without any VPN.";
-            *l2 = "Press Enter to type a code, or Ctrl+V to paste from clipboard.";
-            break;
-        case MI_ONLINE_CREATE:
-            *l1 = "Creates an online room as Player 1 and copies code to clipboard.";
-            *l2 = "Send the room code to your friend; works across countries!";
-            break;
-        case MI_ONLINE_JOIN:
-            *l1 = "Joins your friend's online room as Player 2 using Room Code.";
-            *l2 = "Both players must have the same Contra: Hard Corps ROM loaded.";
-            break;
-        case MI_LAN_HOST:
-            *l1 = "Hosts a direct local network (LAN) session on UDP port 27888.";
-            *l2 = "Best for two PCs on the same Wi-Fi / router (low latency).";
-            break;
-        case MI_LAN_SCAN:
-            *l1 = "Broadcasts on your local network to auto-discover a LAN Host.";
-            *l2 = "Found Host IP appears automatically next to this option.";
-            break;
-        case MI_LAN_IP:
-            *l1 = "Target IPv4 address of the LAN Host (e.g. 192.168.1.50).";
-            *l2 = "Press Enter to edit manually or pull the scanned Host IP.";
-            break;
-        case MI_LAN_JOIN:
-            *l1 = "Connects directly to the LAN Host IP above as Player 2.";
-            *l2 = "Make sure the Host started LAN Host first.";
-            break;
-        case MI_LAN_DISC:
-            *l1 = "Closes the active Online or LAN co-op connection cleanly.";
-            *l2 = "Returns immediately to normal local single/2-player mode.";
-            break;
-        case MI_LAN_DELAY:
-            *l1 = "Input delay buffer in frames for smooth network co-op.";
-            *l2 = "Recommended: 2-3 frames on LAN, 5-8 frames across countries.";
-            break;
-        case MI_SPRITE_LIMIT:
-            *l1 = "ON: removes the original 20-sprites-per-scanline flicker limit.";
-            *l2 = "OFF: restores authentic Mega Drive hardware sprite flicker.";
-            break;
-        case MI_HUD:
-            *l1 = "Shows or hides the top FPS / resolution / save-slot status bar.";
-            *l2 = "Shortcut: Press F2 during gameplay to toggle the HUD bar.";
-            break;
-        case MI_RESET:
-            *l1 = "Performs a clean hardware reset of the inserted cartridge.";
-            *l2 = "In online co-op, Host reset also resets Player 2 in sync.";
-            break;
-        case MI_EXIT:
-            *l1 = "Saves current settings to Contra Hard Comp.ini and exits.";
-            *l2 = "Tip: Quick Save (F5) before exiting if you want to resume.";
-            break;
-        default:
-            *l1 = ""; *l2 = "";
-            break;
-    }
-}
-
-static void get_ctrl_menu_help(int idx, int page, int rebinding_idx, GamepadLayout gl,
-                               const char **l1, const char **l2) {
-    if (rebinding_idx >= 0) {
-        *l1 = "Press ANY keyboard key now to assign it to this Genesis button.";
-        *l2 = "Press ESC to cancel without changing the current key binding.";
-    } else if (idx == CI_BACK) {
-        *l1 = "Returns to the Main Settings menu (all bindings auto-save).";
-        *l2 = "Shortcut: Press Backspace or ESC.";
-    } else if (idx == CI_PLAYER_TAB) {
-        *l1 = (page == 1) ? "Currently editing Player 1 keyboard bindings."
-                          : "Currently editing Player 2 keyboard bindings.";
-        *l2 = "Press Left / Right or Enter to switch between Player 1 & 2.";
-    } else if (idx == CI_GAMEPAD_LAYOUT) {
-        if (gl == GP_LAYOUT_CLASSIC_GENESIS) {
-            *l1 = "Classic Genesis: X=A(Weapon), A=B(Shoot), B=C(Jump).";
-            *l2 = "LB=X, Y=Y, RB=Z, Start=Start, Back=Mode, Back+Start=Menu.";
+static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, const char **l1, const char **l2) {
+    *tag = "INFO";
+    if (ui->tab == TAB_GAME) {
+        switch (ui->cursor) {
+            case GI_RESUME:
+                *l1 = rom_loaded ? "Return immediately to gameplay (ESC / F1)."
+                                 : "Return to the Cartridge Launcher.";
+                *l2 = "Gamepad shortcut: Back + Start toggles this menu.";
+                break;
+            case GI_ROM_INSERT:
+                *l1 = "Load any Contra: Hard Corps / Probotector ROM (.gen/.md/.bin/.smd).";
+                *l2 = "A matching <rom>.ips file in the same folder auto-patches in RAM.";
+                break;
+            case GI_ROM_EJECT:
+                *l1 = "Eject the current cartridge and return to the Launcher screen.";
+                *l2 = "Clears saved ROM path until you insert a ROM again.";
+                break;
+            case GI_SAVE_SLOT:
+                *l1 = "Select active save state slot (0..9). Key: F6.";
+                *l2 = "Saves are stored in saves\\slot_X.ksv (backward-compatible).";
+                break;
+            case GI_SAVE_NOW:
+                *l1 = "Save exact game state to the selected slot (Key: F5).";
+                *l2 = "Safe to use during gameplay or while paused in this menu.";
+                break;
+            case GI_LOAD_NOW:
+                *l1 = "Load state from the selected slot (Key: F8).";
+                *l2 = "In online/LAN co-op, Host loading syncs Player 2 automatically.";
+                break;
+            case GI_RESET:
+                *l1 = "Clean hardware reset. In-game shortcut: A + B + C + Start.";
+                *l2 = "In netplay, Host reset resyncs Player 2 automatically.";
+                break;
+            case GI_EXIT:
+                *l1 = "Save all settings to Contra Hard Comp.ini and exit.";
+                *l2 = "Remember to Quick Save (F5) if you want to resume later.";
+                break;
+            default: *l1 = ""; *l2 = ""; break;
+        }
+    } else if (ui->tab == TAB_GAMEPLAY) {
+        *tag = "UNIVERSAL OVERRIDE (ALL ROMS & IPS)";
+        switch (ui->cursor) {
+            case PI_LIFE_MODE:
+                *l1 = "ON: 3-hit JP lifebar with HUD pips on US/EU/JP/IPS ROMs.";
+                *l2 = "OFF: 1-hit hardcore kill enforced even on the JP ROM.";
+                break;
+            case PI_UNLIM_CONT:
+                *l1 = "ON: Infinite continues on US/EU/JP/IPS ROMs.";
+                *l2 = "OFF: 5 continues with counter -> Game Over even on JP ROM.";
+                break;
+            case PI_START_LIVES:
+                *l1 = "Sets starting lives (3, 4, or 5) on ANY ROM version.";
+                *l2 = "Overrides the ROM's built-in option setting at all times.";
+                break;
+            case PI_SAME_CHAR:
+                *l1 = "ON: Both players can pick the same character in 2P co-op.";
+                *l2 = "OFF: Enforces unique characters even on patched ROMs.";
+                break;
+            case PI_SKIP_SCENES:
+                *l1 = "ON: Start skips copyright/briefings; hold B or C for fast text.";
+                *l2 = "OFF: Restores original copyright timer & dialog pacing.";
+                break;
+            case PI_SPRITE_LIMIT:
+                *l1 = "ON: Removes the 20-sprites-per-scanline Genesis flicker limit.";
+                *l2 = "OFF: Authentic Mega Drive hardware sprite flicker.";
+                break;
+            default: *l1 = ""; *l2 = ""; break;
+        }
+    } else if (ui->tab == TAB_VIDEO_AUDIO) {
+        *tag = "DISPLAY & AUDIO";
+        switch (ui->cursor) {
+            case VI_RES:
+                *l1 = "Windowed output resolution (1366x768 up to 4K 3840x2160).";
+                *l2 = "Use Left / Right arrows or click to cycle presets.";
+                break;
+            case VI_FULLSCREEN:
+                *l1 = "Toggle Windowed / Borderless Fullscreen (Alt + Enter).";
+                *l2 = "Keeps instant switching with zero display mode flicker.";
+                break;
+            case VI_ASPECT:
+                *l1 = "Classic 4:3 (authentic MD) or Stretch 16:9 widescreen (F4).";
+                *l2 = "Tip: Use Classic 4:3 for accurate sprite proportions.";
+                break;
+            case VI_FILTER:
+                *l1 = "Sharp Bilinear, Nearest Pixel, or CRT Scanlines.";
+                *l2 = "Applies immediately in hardware D3D11 shader.";
+                break;
+            case VI_AUDIO_MODE:
+                *l1 = "Toggle YM2612 + PSG Stereo / Mono output (Key: F9).";
+                *l2 = "Genesis Model 1 HPF+LPF active for clean punchy audio.";
+                break;
+            case VI_GUNFIRE_SFX:
+                *l1 = "UNINTERRUPTED: dedicated synth keeps shots crisp over music.";
+                *l2 = "ORIGINAL: authentic Genesis hardware channel stealing.";
+                break;
+            case VI_VOLUME:
+                *l1 = "Master audio output volume from 0% to 100% (10% steps).";
+                *l2 = "Applies immediately to both music and gunfire SFX.";
+                break;
+            case VI_HUD:
+                *l1 = "Show or hide the compact top FPS / slot status bar (Key: F2).";
+                *l2 = "Hidden automatically while this settings menu is open.";
+                break;
+            default: *l1 = ""; *l2 = ""; break;
+        }
+    } else if (ui->tab == TAB_CONTROLS) {
+        *tag = "CONTROLLER SETUP";
+        if (ui->rebinding_idx >= 0) {
+            *l1 = (ui->ctrl_device == 0)
+                  ? "Waiting for KEYBOARD input... Press ESC to cancel."
+                  : "Waiting for GAMEPAD input... Press ESC to cancel.";
+            *l2 = s_bind_roles[ui->rebinding_idx];
+        } else if (ui->cursor == CI_PLAYER) {
+            *l1 = "Choose Player 1 or Player 2 input mappings to customize.";
+            *l2 = "Both players support independent keyboard & gamepad maps.";
+        } else if (ui->cursor == CI_DEVICE) {
+            *l1 = "Switch between KEYBOARD and GAMEPAD binding mode.";
+            *l2 = "Click any button directly on the Sega pad to rebind it!";
+        } else if (ui->cursor == CI_PRESET) {
+            *l1 = (ui->ctrl_device == 0)
+                  ? "Switch keyboard preset: Classic (Arrows+ZXC) / Modern (WASD+JKL)."
+                  : "Switch gamepad preset: Classic Genesis / Modern Action.";
+            *l2 = "Manual edits automatically mark the preset as Custom.";
+        } else if (ui->cursor == CI_RESET_DEFAULTS) {
+            *l1 = "Restore default keyboard AND gamepad mappings for P1 and P2.";
+            *l2 = "Changes are saved immediately to Contra Hard Comp.ini.";
         } else {
-            *l1 = "Modern Action: X=B(Shoot), A=C(Jump), B=A(Weapon).";
-            *l2 = "LB=X, Y=Y, RB=Z, Start=Start, Back=Mode, Back+Start=Menu.";
+            int bi = ui->cursor - CI_BIND_0;
+            *l1 = (bi >= 0 && bi < KEY_BIND_COUNT) ? s_bind_roles[bi] : "";
+            *l2 = "Press Enter or click the highlighted button on the pad to rebind.";
         }
-    } else if (idx == CI_RESET_DEFAULTS) {
-        *l1 = "Restores default Player 1 & Player 2 keyboard mappings.";
-        *l2 = "Default P1: Arrows + Z/X/C (A/B/C) + A/S/D (X/Y/Z) + Enter.";
     } else {
-        *l1 = "Press Enter to bind a new keyboard key for this Genesis button.";
-        *l2 = "Supports Xbox (XInput) & USB/DirectInput pads automatically.";
+        *tag = "ONLINE & LAN CO-OP";
+        switch (ui->cursor) {
+            case NI_ROOM_CODE:     *l1 = "Shared room code for internet co-op (no VPN needed)."; *l2 = "Enter to type, or Ctrl+V to paste from clipboard."; break;
+            case NI_ONLINE_CREATE: *l1 = "Create an online room as P1 & copy code to clipboard."; *l2 = "Share the code with P2 (both need the same ROM)."; break;
+            case NI_ONLINE_JOIN:   *l1 = "Join the room code above as Player 2."; *l2 = "Connects peer-to-peer with automatic relay fallback."; break;
+            case NI_LAN_HOST:      *l1 = "Host a direct LAN game on UDP port 27888 as Player 1."; *l2 = "Lowest latency for two PCs on the same Wi-Fi/router."; break;
+            case NI_LAN_SCAN:      *l1 = "Broadcast on your local network to find a LAN Host."; *l2 = "Discovered IP fills in automatically next to IP."; break;
+            case NI_LAN_IP:        *l1 = "Target LAN Host IPv4 address. Enter to edit manually."; *l2 = "Press Enter when a host is discovered to grab its IP."; break;
+            case NI_LAN_JOIN:      *l1 = "Join the LAN Host IP above as Player 2."; *l2 = "Ensure the Host started LAN Host first."; break;
+            case NI_LAN_DELAY:     *l1 = "Input delay buffer in frames (2-3 LAN, 5-8 Online)."; *l2 = "Higher delay reduces stutter on distant connections."; break;
+            case NI_LAN_DISC:      *l1 = "Disconnect from active Online or LAN session."; *l2 = "Returns immediately to local single/2-player mode."; break;
+            default: *l1 = ""; *l2 = ""; break;
+        }
     }
 }
 
-static void render_launcher_screen(UIState *ui, u32 now_ms) {
-    u32 *fb = ui->pixels;
-    render_launcher_backdrop(fb, now_ms);
+/* ===== Visual Sega Genesis 6-Button Controller Renderer ===== */
+static void render_sega_pad(u32 *fb, const UIState *ui, const AppConfig *cfg, u32 now_ms) {
+    /* Right armored steel panel card */
+    draw_bevel_panel(fb, 322, 54, 298, 238, 0xFF0E131Cu, 0xFF4A5A70u, 0xFF070A0Fu, 1);
 
-    /* Bold 2x title with drop shadow */
-    const char *title = "CONTRA HARD COMP";
-    int tx = (UI_TEX_W - (int)strlen(title) * 16) / 2;
-    draw_text_2x(fb, tx + 2, 12, title, 0xFF300800u);
-    draw_text_2x(fb, tx,     10, title, 0xFFFFB030u);
+    int active_kb = (ui->cursor >= CI_BIND_0 && ui->cursor <= CI_BIND_LAST)
+                    ? (ui->cursor - CI_BIND_0) : -1;
+    int rebind_kb = ui->rebinding_idx;
+    int pulse_on = ((now_ms / 180u) & 1u) != 0;
 
-    const char *sub = "CONTRA: HARD CORPS NATIVE CLIENT  |  60 FPS";
-    draw_text(fb, (UI_TEX_W - (int)strlen(sub) * 8) / 2, 30, sub, 0xFF70D8FFu);
+    u32 col_gold  = 0xFFFFC038u;
+    u32 col_alert = pulse_on ? 0xFFFF4830u : 0xFFFF9820u;
 
-    /* Visual Mega Drive Cartridge Slot */
-    int sx = L_SLOT_X, sy = L_SLOT_Y, sw = L_SLOT_W, sh = L_SLOT_H;
-    u32 slot_border = ui->launcher_slot_hover ? 0xFF40FF90u : 0xFF38A8E8u;
-    fill_rect(fb, sx, sy, sw, sh, 0xFF101A2Cu);
-    draw_border(fb, sx, sy, sw, sh, slot_border);
-    draw_border(fb, sx + 2, sy + 2, sw - 4, sh - 4, 0xFF1E3250u);
+    const int LX = 395;
+    const int RX = 547;
+    const int CY = 136;
 
-    /* Top strip inside cartridge bay: status + pulsing LED */
-    fill_rect(fb, sx + 4, sy + 4, sw - 8, 15, 0xFF16243Au);
-    draw_text(fb, sx + 12, sy + 8, "CARTRIDGE BAY", 0xFFA8CCE8u);
-    int pulse = ((now_ms / 450u) & 1u) ? 1 : 0;
-    u32 led_col = pulse ? 0xFFFF4830u : 0xFF882018u;
-    fill_rect(fb, sx + sw - 122, sy + 8, 6, 6, led_col);
-    draw_text(fb, sx + sw - 110, sy + 8, "SLOT: EMPTY", 0xFFFF7850u);
-
-    /* Recessed physical cartridge slot opening + gold pins */
-    int ox = sx + 22, oy = sy + 25, ow = sw - 44, oh = 40;
-    fill_rect(fb, ox, oy, ow, oh, 0xFF050810u);
-    draw_border(fb, ox, oy, ow, oh, ui->launcher_slot_hover ? 0xFF50FF98u : 0xFF28486Cu);
-    /* Gold connector pins along inner bottom edge */
-    for (int px = ox + 10; px < ox + ow - 12; px += 8) {
-        fill_rect(fb, px, oy + oh - 7, 4, 5, 0xFFB88828u);
+    /* Top-right MODE shoulder button (drawn slightly taller so it seats into the wing rim) */
+    {
+        int sel = (active_kb == KB_MODE);
+        int reb = (rebind_kb == KB_MODE);
+        u32 mc = reb ? col_alert : (sel ? col_gold : 0xFF28303Eu);
+        fill_round_rect(fb, 524, 74, 44, 18, 3, mc);
+        draw_border(fb, 524, 74, 44, 18, (reb || sel) ? 0xFFFFFFFFu : 0xFF56647Au);
+        draw_text_centered(fb, 524, 77, 44, "MODE", (reb || sel) ? 0xFF0A0D12u : 0xFFD8E2F0u);
     }
 
-    const char *slot_msg = ui->launcher_slot_hover
-        ? ">>> CLICK TO INSERT ROM CARTRIDGE <<<"
-        : "[ CLICK HERE OR DROP ROM TO INSERT ]";
-    draw_text(fb, ox + (ow - (int)strlen(slot_msg) * 8) / 2, oy + 10,
-              slot_msg, ui->launcher_slot_hover ? 0xFF58FF98u : 0xFFE8F4FFu);
+    /* Symmetric dual-wing Sega Genesis 6-button shell */
+    /* 1. Drop shadow (+2px Y) */
+    fill_circle(fb, LX, CY + 2, 47, 0xFF07090Du);
+    fill_circle(fb, RX, CY + 2, 47, 0xFF07090Du);
+    fill_rect(fb, LX, 93, RX - LX, 82, 0xFF07090Du);
+    /* 2. Outer steel highlight bevel rim */
+    fill_circle(fb, LX, CY, 47, 0xFF3E4858u);
+    fill_circle(fb, RX, CY, 47, 0xFF3E4858u);
+    fill_rect(fb, LX, 91, RX - LX, 82, 0xFF3E4858u);
+    /* 3. Main charcoal body */
+    fill_circle(fb, LX, CY, 45, 0xFF1F242Eu);
+    fill_circle(fb, RX, CY, 45, 0xFF1F242Eu);
+    fill_rect(fb, LX, 93, RX - LX, 78, 0xFF1F242Eu);
+    /* 4. Inner recessed dark face plate */
+    fill_circle(fb, LX, CY, 41, 0xFF161A22u);
+    fill_circle(fb, RX, CY, 41, 0xFF161A22u);
+    fill_rect(fb, LX, 97, RX - LX, 70, 0xFF161A22u);
 
-    const char *fmt1 = "Supports ANY filename (.gen / .md / .bin / .smd / .rom)";
-    draw_text(fb, sx + (sw - (int)strlen(fmt1) * 8) / 2, sy + 72, fmt1, 0xFF90B8D8u);
-    const char *fmt2 = "Contra: Hard Corps / Probotector (US / JP / EU / RU)";
-    draw_text(fb, sx + (sw - (int)strlen(fmt2) * 8) / 2, sy + 86, fmt2, 0xFF6890B8u);
+    /* Center branding stripe */
+    fill_rect(fb, 443, 102, 56, 2, 0xFF982420u);
+    draw_text_centered(fb, 431, 107, 80, "SEGA 6-BTN", 0xFF6A7D96u);
 
-    /* Status / Error feedback bar between slot and buttons */
-    if (ui->launcher_status[0]) {
-        u32 bg = ui->launcher_status_is_err ? 0xFF3A1014u : 0xFF0E2838u;
-        u32 bd = ui->launcher_status_is_err ? 0xFFFF5050u : 0xFF38C8FFu;
-        u32 tc = ui->launcher_status_is_err ? 0xFFFFA8A8u : 0xFF90F0FFu;
-        fill_rect(fb, L_SLOT_X, 154, L_SLOT_W, 17, bg);
-        draw_border(fb, L_SLOT_X, 154, L_SLOT_W, 17, bd);
-        char clipped[58];
-        snprintf(clipped, sizeof(clipped), "%.57s", ui->launcher_status);
-        draw_text_clipped(fb, L_SLOT_X + (L_SLOT_W - (int)strlen(clipped) * 8) / 2,
-                          159, L_SLOT_X + L_SLOT_W - 6, clipped, tc);
-    }
-
-    /* 4 Tactile Launcher Buttons */
-    static const char *btn_labels[LI_COUNT] = {
-        "[+]  INSERT ROM  (Browse File...)",
-        "[*]  SCAN FOLDER FOR ROM",
-        "[=]  SETTINGS  (Video / Audio / Controls)",
-        "[X]  EXIT TO DESKTOP"
-    };
-    for (int i = 0; i < LI_COUNT; i++) {
-        int by = L_BTN_Y0 + i * L_BTN_STEP;
-        int sel = (ui->launcher_cursor == i);
-        u32 bg = sel ? (i == LI_INSERT_ROM ? 0xFF144C38u : 0xFF184274u) : 0xFF0F1B30u;
-        u32 bd = sel ? (i == LI_INSERT_ROM ? 0xFF48FF98u : 0xFF48D4FFu) : 0xFF284266u;
-        u32 tc = sel ? 0xFFFFFFFFu : 0xFFB8CCE0u;
-        if (i == LI_INSERT_ROM && !sel) tc = 0xFF88F8B8u;
-
-        fill_rect(fb, L_BTN_X, by, L_BTN_W, L_BTN_H, bg);
-        draw_border(fb, L_BTN_X, by, L_BTN_W, L_BTN_H, bd);
-        if (sel) {
-            draw_text(fb, L_BTN_X + 10, by + 8, ">>", i == LI_INSERT_ROM ? 0xFF58FF98u : 0xFF58E0FFu);
+    /* Left D-Pad circular dish (centered at LX, CY) */
+    fill_circle(fb, LX, CY, 30, 0xFF0C0F15u);
+    draw_circle_ring(fb, LX, CY, 31, 30, 0xFF344052u);
+    /* D-Pad base cross */
+    fill_round_rect(fb, 387, 112, 16, 48, 2, 0xFF232934u);
+    fill_round_rect(fb, 371, 128, 48, 16, 2, 0xFF232934u);
+    /* Individual symmetric D-Pad direction pads */
+    const int d_idx[4] = { KB_UP, KB_DOWN, KB_LEFT, KB_RIGHT };
+    for (int d = 0; d < 4; d++) {
+        int kb = d_idx[d];
+        const PadBtnHit *b = &s_pad_hits[kb];
+        int sel = (active_kb == kb);
+        int reb = (rebind_kb == kb);
+        u32 fill = reb ? col_alert : (sel ? col_gold : 0xFF2D3544u);
+        fill_round_rect(fb, b->x + 1, b->y + 1, b->w - 2, b->h - 2, 2, fill);
+        if (sel || reb) {
+            draw_border(fb, b->x, b->y, b->w, b->h, 0xFFFFFFFFu);
         }
-        draw_text_clipped(fb, L_BTN_X + 34, by + 8, L_BTN_X + L_BTN_W - 8, btn_labels[i], tc);
+    }
+    fill_circle(fb, LX, CY, 5, 0xFF141820u);
+
+    /* Center START pill */
+    {
+        int sel = (active_kb == KB_START);
+        int reb = (rebind_kb == KB_START);
+        u32 sc = reb ? col_alert : (sel ? col_gold : 0xFF2D3544u);
+        fill_round_rect(fb, 454, 130, 34, 12, 5, sc);
+        draw_border(fb, 454, 130, 34, 12, (reb || sel) ? 0xFFFFFFFFu : 0xFF56647Au);
+        draw_text_centered(fb, 450, 146, 42, "START", reb ? col_alert : (sel ? col_gold : 0xFF8C9EB6u));
     }
 
-    /* Live Option Explanation Box */
-    const char *hl1 = "", *hl2 = "";
-    get_launcher_help(ui->launcher_cursor, ui->launcher_slot_hover, &hl1, &hl2);
-    draw_info_box(fb, 40, 294, 560, 42, "OPTION INFO:", hl1, hl2);
+    /* Right 6-button cluster dish (centered at RX, CY, radius 39) */
+    fill_circle(fb, RX, CY, 39, 0xFF0C0F15u);
+    draw_circle_ring(fb, RX, CY, 40, 39, 0xFF344052u);
 
-    const char *foot = "Mouse:Click  |  Arrows+Enter:Select  |  Drag & Drop ROM";
-    draw_text(fb, (UI_TEX_W - (int)strlen(foot) * 8) / 2, UI_TEX_H - 13, foot, 0xFF88C4E8u);
+    /* Top small row: X, Y, Z (radius 8, all strictly inside dish) */
+    const int xyz_idx[3] = { KB_X, KB_Y, KB_Z };
+    const char *xyz_lbl[3] = { "X", "Y", "Z" };
+    for (int i = 0; i < 3; i++) {
+        int kb = xyz_idx[i];
+        const PadBtnHit *b = &s_pad_hits[kb];
+        int cx = b->x + b->w / 2;
+        int cy = b->y + b->h / 2;
+        int sel = (active_kb == kb);
+        int reb = (rebind_kb == kb);
+        u32 fill = reb ? col_alert : (sel ? col_gold : 0xFF394254u);
+        fill_circle(fb, cx, cy, 8, fill);
+        draw_circle_ring(fb, cx, cy, 8, 8, (sel || reb) ? 0xFFFFFFFFu : 0xFF5B6982u);
+        draw_text(fb, cx - 4, cy - 4, xyz_lbl[i], (sel || reb) ? 0xFF0A0D12u : 0xFFE2EBF6u);
+    }
+
+    /* Bottom large row: A, B, C (radius 10, all strictly inside dish) */
+    const int abc_idx[3] = { KB_A, KB_B, KB_C };
+    const char *abc_lbl[3] = { "A", "B", "C" };
+    for (int i = 0; i < 3; i++) {
+        int kb = abc_idx[i];
+        const PadBtnHit *b = &s_pad_hits[kb];
+        int cx = b->x + b->w / 2;
+        int cy = b->y + b->h / 2;
+        int sel = (active_kb == kb);
+        int reb = (rebind_kb == kb);
+        u32 fill = reb ? col_alert : (sel ? col_gold : 0xFF28303Eu);
+        fill_circle(fb, cx, cy, 10, fill);
+        draw_circle_ring(fb, cx, cy, 10, 10, (sel || reb) ? 0xFFFFFFFFu : 0xFF586780u);
+        draw_text(fb, cx - 4, cy - 4, abc_lbl[i], (sel || reb) ? 0xFF0A0D12u : 0xFFF2F6FCu);
+    }
+
+    /* Device indicator badge below pad */
+    char dev_hdr[48];
+    snprintf(dev_hdr, sizeof(dev_hdr), "P%d - %s", ui->ctrl_player + 1,
+             ui->ctrl_device == 0 ? "KEYBOARD" : "GAMEPAD");
+    draw_text_centered(fb, 330, 191, 282, dev_hdr, 0xFFFFC040u);
+
+    /* Armored Action Callout Card below the pad */
+    draw_bevel_panel(fb, 332, 206, 278, 76, 0xFF101620u, 0xFF4A5A70u, 0xFF070A0Fu, 0);
+    fill_rect(fb, 333, 207, 3, 74, rebind_kb >= 0 ? col_alert : 0xFFD82820u);
+    fill_rect(fb, 336, 207, 1, 74, rebind_kb >= 0 ? 0xFFFFFFFFu : 0xFFFFB830u);
+
+    int show_kb = (rebind_kb >= 0) ? rebind_kb : active_kb;
+    if (show_kb >= 0 && show_kb < KEY_BIND_COUNT) {
+        char bn[32], line_bind[64];
+        if (ui->ctrl_device == 0) {
+            const int *arr = (ui->ctrl_player == 0) ? cfg->keys_p1 : cfg->keys_p2;
+            ui_vk_name(arr[show_kb], bn, sizeof(bn));
+        } else {
+            const int *arr = (ui->ctrl_player == 0) ? cfg->gp_binds_p1 : cfg->gp_binds_p2;
+            ui_gp_btn_name(arr[show_kb], bn, sizeof(bn));
+        }
+        draw_text_clipped(fb, 344, 215, 602, s_bind_roles[show_kb], 0xFFF0F4FAu);
+        snprintf(line_bind, sizeof(line_bind), "CURRENT: [%s]", bn);
+        draw_text_clipped(fb, 344, 236, 602, line_bind, rebind_kb >= 0 ? col_alert : col_gold);
+        if (rebind_kb >= 0) {
+            draw_text_clipped(fb, 344, 258, 602,
+                              ui->ctrl_device == 0 ? "PRESS ANY KEY NOW (ESC=CANCEL)"
+                                                   : "PRESS GAMEPAD BTN (ESC=CANCEL)",
+                              col_alert);
+        } else {
+            draw_text_clipped(fb, 344, 258, 602, "CLICK PAD OR PRESS ENTER", 0xFFA4B4C8u);
+        }
+    } else {
+        draw_text_clipped(fb, 344, 216, 602, "CLICK ANY BUTTON ON THE PAD", 0xFFF0F4FAu);
+        draw_text_clipped(fb, 344, 236, 602, "OR SELECT A ROW ON THE LEFT", 0xFFA4B4C8u);
+        draw_text_clipped(fb, 344, 256, 602, "TO REMAP KEYBOARD / GAMEPAD", col_gold);
+    }
+}
+
+static void render_controls_tab(u32 *fb, const UIState *ui, const AppConfig *cfg, u32 now_ms) {
+    /* Left Panel: armored steel binding list */
+    draw_bevel_panel(fb, 20, 54, 294, 238, 0xFF0E131Cu, 0xFF4A5A70u, 0xFF070A0Fu, 1);
+
+    const char *preset_str = "";
+    if (ui->ctrl_device == 0) {
+        int pr = (ui->ctrl_player == 0) ? cfg->kb_preset_p1 : cfg->kb_preset_p2;
+        if (ui->ctrl_player == 0) preset_str = (pr == 0) ? "ARROWS+ZXC" : ((pr == 1) ? "WASD+JKL" : "CUSTOM");
+        else                      preset_str = (pr == 0) ? "IJKL+UOP"   : ((pr == 1) ? "NUMPAD"   : "CUSTOM");
+    } else {
+        preset_str = (cfg->gamepad_layout == GP_LAYOUT_CLASSIC_GENESIS) ? "CLASSIC" : "MODERN";
+    }
+
+    char top_lbl[3][32];
+    char top_val[3][32];
+    snprintf(top_lbl[0], 32, "PLAYER");
+    snprintf(top_val[0], 32, "< P%d >", ui->ctrl_player + 1);
+    snprintf(top_lbl[1], 32, "DEVICE");
+    snprintf(top_val[1], 32, "< %s >", ui->ctrl_device == 0 ? "KEYBOARD" : "GAMEPAD");
+    snprintf(top_lbl[2], 32, "PRESET");
+    snprintf(top_val[2], 32, "< %s >", preset_str);
+
+    for (int r = 0; r < 3; r++) {
+        int ry = 57 + r * 14;
+        int sel = (ui->cursor == r);
+        if (sel) {
+            fill_rect(fb, 23, ry, 288, 13, 0xFF282026u);
+            fill_rect(fb, 23, ry, 3, 13, 0xFFE83024u);
+            fill_rect(fb, 26, ry, 1, 13, 0xFFFFB830u);
+        }
+        draw_text(fb, 32, ry + 3, top_lbl[r], sel ? 0xFFFFFFFFu : 0xFF9AA8BCu);
+        draw_text_right(fb, 305, ry + 3, top_val[r], sel ? 0xFFFFD048u : 0xFFC8D4E4u);
+    }
+
+    fill_rect(fb, 26, 100, 282, 1, 0xFF344052u);
+
+    const int *keys = (ui->ctrl_player == 0) ? cfg->keys_p1 : cfg->keys_p2;
+    const int *gps  = (ui->ctrl_player == 0) ? cfg->gp_binds_p1 : cfg->gp_binds_p2;
+    int pulse_on = ((now_ms / 180u) & 1u) != 0;
+
+    for (int i = 0; i < KEY_BIND_COUNT; i++) {
+        int ry = 103 + i * 14;
+        int sel = (ui->cursor == CI_BIND_0 + i);
+        int reb = (ui->rebinding_idx == i);
+        if (reb) {
+            fill_rect(fb, 23, ry, 288, 13, pulse_on ? 0xFF5A2414u : 0xFF3E180Eu);
+            fill_rect(fb, 23, ry, 3, 13, 0xFFFF4830u);
+            fill_rect(fb, 26, ry, 1, 13, 0xFFFFD048u);
+        } else if (sel) {
+            fill_rect(fb, 23, ry, 288, 13, 0xFF282026u);
+            fill_rect(fb, 23, ry, 3, 13, 0xFFE83024u);
+            fill_rect(fb, 26, ry, 1, 13, 0xFFFFB830u);
+        }
+        char vbuf[32];
+        if (reb) {
+            snprintf(vbuf, sizeof(vbuf), "[PRESS...]");
+        } else {
+            char bn[24];
+            if (ui->ctrl_device == 0) ui_vk_name(keys[i], bn, sizeof(bn));
+            else                      ui_gp_btn_name(gps[i], bn, sizeof(bn));
+            snprintf(vbuf, sizeof(vbuf), "[%s]", bn);
+        }
+        draw_text(fb, 32, ry + 3, s_bind_short[i], (sel || reb) ? 0xFFFFFFFFu : 0xFFBCCADCu);
+        draw_text_right(fb, 305, ry + 3, vbuf, reb ? 0xFFFFD060u : (sel ? 0xFFFFD048u : 0xFFC0CEDEu));
+    }
+
+    fill_rect(fb, 26, 272, 282, 1, 0xFF344052u);
+    int rsel = (ui->cursor == CI_RESET_DEFAULTS);
+    if (rsel) {
+        fill_rect(fb, 23, 275, 288, 14, 0xFF282026u);
+        fill_rect(fb, 23, 275, 3, 14, 0xFFE83024u);
+        fill_rect(fb, 26, 275, 1, 14, 0xFFFFB830u);
+    }
+    draw_text_centered(fb, 23, 278, 288, "RESET ALL DEFAULTS", rsel ? 0xFFFFFFFFu : 0xFFA4B4C8u);
+
+    /* Right Panel: Visual Sega Genesis 6-Button Controller */
+    render_sega_pad(fb, ui, cfg, now_ms);
+}
+
+static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg,
+                                const Netplay *np, int rom_loaded) {
+    static const char *s_filter_names[3] = { "SHARP BILINEAR", "NEAREST PIXEL", "CRT SCANLINES" };
+    char lbl[10][40];
+    char val[10][48];
+    int  cnt = tab_item_count(ui->tab);
+
+    if (ui->tab == TAB_GAME) {
+        int has_save = savestate_slot_exists(cfg->save_slot);
+        snprintf(lbl[GI_RESUME],     40, "RESUME");            snprintf(val[GI_RESUME],     48, rom_loaded ? "PLAY" : "LAUNCHER");
+        snprintf(lbl[GI_ROM_INSERT], 40, "INSERT ROM");        snprintf(val[GI_ROM_INSERT], 48, "BROWSE...");
+        snprintf(lbl[GI_ROM_EJECT],  40, "EJECT ROM");         snprintf(val[GI_ROM_EJECT],  48, rom_loaded ? "EJECT" : "EMPTY");
+        snprintf(lbl[GI_SAVE_SLOT],  40, "SAVE SLOT");         snprintf(val[GI_SAVE_SLOT],  48, "< %d (%s) >", cfg->save_slot, has_save ? "SAVED" : "EMPTY");
+        snprintf(lbl[GI_SAVE_NOW],   40, "QUICK SAVE");        snprintf(val[GI_SAVE_NOW],   48, "F5");
+        snprintf(lbl[GI_LOAD_NOW],   40, "QUICK LOAD");        snprintf(val[GI_LOAD_NOW],   48, "F8");
+        snprintf(lbl[GI_RESET],      40, "RESET GAME");        snprintf(val[GI_RESET],      48, "A+B+C+START");
+        snprintf(lbl[GI_EXIT],       40, "EXIT CLIENT");       snprintf(val[GI_EXIT],       48, "");
+    } else if (ui->tab == TAB_GAMEPLAY) {
+        snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "< %s >", cfg->jp_3hit_lifebar ? "3-HIT (JP)" : "1-HIT (CLASSIC)");
+        snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "< %s >", cfg->jp_unlim_cont ? "UNLIMITED (JP)" : "5 LIMITED");
+        snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "< %d >", cfg->starting_lives);
+        snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "< %s >", cfg->same_char_2p ? "ON (ALLOW)" : "OFF (UNIQUE)");
+        snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "< %s >", cfg->skip_cutscenes ? "ON (START/B/C)" : "OFF (ORIGINAL)");
+        snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "< %s >", cfg->no_sprite_limit ? "ON" : "OFF");
+    } else if (ui->tab == TAB_VIDEO_AUDIO) {
+        snprintf(lbl[VI_RES],         40, "RESOLUTION");       snprintf(val[VI_RES],         48, "< %s >", g_res_presets[cfg->res_index].label);
+        snprintf(lbl[VI_FULLSCREEN],  40, "DISPLAY MODE");     snprintf(val[VI_FULLSCREEN],  48, "< %s >", cfg->fullscreen ? "FULLSCREEN" : "WINDOWED");
+        snprintf(lbl[VI_ASPECT],      40, "ASPECT RATIO");     snprintf(val[VI_ASPECT],      48, "< %s >", cfg->aspect == ASPECT_CLASSIC_4_3 ? "4:3 CLASSIC" : "16:9 FULL");
+        snprintf(lbl[VI_FILTER],      40, "VIDEO FILTER");     snprintf(val[VI_FILTER],      48, "< %s >", s_filter_names[cfg->filter]);
+        snprintf(lbl[VI_AUDIO_MODE],  40, "AUDIO CHANNELS");   snprintf(val[VI_AUDIO_MODE],  48, "< %s >", cfg->audio_mono ? "MONO" : "STEREO");
+        snprintf(lbl[VI_GUNFIRE_SFX], 40, "GUNFIRE SFX");      snprintf(val[VI_GUNFIRE_SFX], 48, "< %s >", cfg->uninterrupted_gunfire ? "UNINTERRUPTED" : "ORIGINAL");
+        snprintf(lbl[VI_VOLUME],      40, "MASTER VOLUME");    snprintf(val[VI_VOLUME],      48, "%d%%", cfg->volume);
+        snprintf(lbl[VI_HUD],         40, "TOP FPS HUD");      snprintf(val[VI_HUD],         48, "< %s >", cfg->show_hud ? "ON" : "OFF");
+    } else {
+        snprintf(lbl[NI_ROOM_CODE],     40, "ROOM CODE");      snprintf(val[NI_ROOM_CODE],     48, ui->editing_room ? "[%s_]" : "[%s]", cfg->room_code);
+        snprintf(lbl[NI_ONLINE_CREATE], 40, "CREATE ONLINE");  snprintf(val[NI_ONLINE_CREATE], 48, "HOST P1");
+        snprintf(lbl[NI_ONLINE_JOIN],   40, "JOIN ONLINE");    snprintf(val[NI_ONLINE_JOIN],   48, "JOIN P2");
+        snprintf(lbl[NI_LAN_HOST],      40, "HOST LAN GAME");  snprintf(val[NI_LAN_HOST],      48, "UDP %u", cfg->lan_port);
+        snprintf(lbl[NI_LAN_SCAN],      40, "SCAN LAN HOSTS"); snprintf(val[NI_LAN_SCAN],      48, np->discovered_ip[0] ? np->discovered_ip : "SEARCH");
+        snprintf(lbl[NI_LAN_IP],        40, "LAN HOST IP");    snprintf(val[NI_LAN_IP],        48, ui->editing_ip ? "[%s_]" : "%s", cfg->lan_ip);
+        snprintf(lbl[NI_LAN_JOIN],      40, "JOIN LAN GAME");  snprintf(val[NI_LAN_JOIN],      48, "CONNECT");
+        snprintf(lbl[NI_LAN_DELAY],     40, "INPUT DELAY");    snprintf(val[NI_LAN_DELAY],     48, "< %d FRAMES >", cfg->lan_delay);
+        snprintf(lbl[NI_LAN_DISC],      40, "DISCONNECT");     snprintf(val[NI_LAN_DISC],      48, np->role == NET_OFF ? "LOCAL" : "STOP");
+    }
+
+    draw_bevel_panel(fb, 20, 54, 600, 238, 0xFF0E131Cu, 0xFF4A5A70u, 0xFF070A0Fu, 1);
+
+    int row_h = (cnt >= 9) ? 22 : 25;
+    int y0 = (cnt >= 9) ? 58 : 62;
+    for (int i = 0; i < cnt; i++) {
+        int ry = y0 + i * row_h;
+        int sel = (i == ui->cursor);
+        if (sel) {
+            fill_rect(fb, 26, ry, 588, row_h - 3, 0xFF282026u);
+            fill_rect(fb, 26, ry, 3, row_h - 3, 0xFFE83024u);
+            fill_rect(fb, 29, ry, 1, row_h - 3, 0xFFFFB830u);
+        }
+        int ty = ry + (row_h - 11) / 2;
+        draw_text(fb, 40, ty, lbl[i], sel ? 0xFFFFFFFFu : 0xFFBCCADCu);
+
+        /* Visual armored volume gauge in VIDEO/AUDIO tab */
+        if (ui->tab == TAB_VIDEO_AUDIO && i == VI_VOLUME) {
+            int bx = 390, bw = 140, bh = 8, by = ty;
+            fill_rect(fb, bx, by, bw, bh, 0xFF0B0F16u);
+            draw_border(fb, bx, by, bw, bh, sel ? 0xFFFFC040u : 0xFF4A5A70u);
+            int fill_w = (bw - 2) * cfg->volume / 100;
+            if (fill_w > 0) {
+                fill_rect(fb, bx + 1, by + 1, fill_w, bh - 2, sel ? 0xFFFFA828u : 0xFFD84820u);
+                fill_rect(fb, bx + 1, by + 1, fill_w, 2, sel ? 0xFFFFE060u : 0xFFFF8830u);
+            }
+            draw_text_right(fb, 598, ty, val[i], sel ? 0xFFFFD048u : 0xFFC8D4E4u);
+        } else {
+            draw_text_right(fb, 598, ty, val[i], sel ? 0xFFFFD048u : 0xFFC0CEDEu);
+        }
+    }
+
+    /* Live Netplay status line inside bottom of NETPLAY tab */
+    if (ui->tab == TAB_NETPLAY) {
+        fill_rect(fb, 26, 266, 588, 20, 0xFF101620u);
+        draw_border(fb, 26, 266, 588, 20, np->state == NET_STATE_CONNECTED ? 0xFF30D080u : 0xFF4A5A70u);
+        char net_line[128];
+        snprintf(net_line, sizeof(net_line), "STATUS: %.58s", np->status_msg);
+        draw_text_clipped(fb, 34, 272, 606, net_line,
+                          np->state == NET_STATE_CONNECTED ? 0xFF60FF9Cu : 0xFFFFC040u);
+    }
+}
+
+static void render_launcher_backdrop(u32 *fb, u32 now_ms) {
+    /* Industrial gunmetal steel gradient */
+    for (int y = 0; y < UI_TEX_H; y++) {
+        int r = 14 + (y * 10) / UI_TEX_H;
+        int g = 18 + (y * 14) / UI_TEX_H;
+        int b = 26 + (y * 18) / UI_TEX_H;
+        u32 col = 0xFF000000u | ((u32)r << 16) | ((u32)g << 8) | (u32)b;
+        u32 *row = fb + y * UI_TEX_W;
+        for (int x = 0; x < UI_TEX_W; x++) row[x] = col;
+    }
+    /* Subtle animated brushed metallic grid */
+    int scroll = (int)((now_ms / 48u) % 24u);
+    for (int y = scroll; y < UI_TEX_H; y += 24) fill_rect(fb, 0, y, UI_TEX_W, 1, 0xFF1C2432u);
+    for (int x = 16; x < UI_TEX_W; x += 32) fill_rect(fb, x, 0, 1, UI_TEX_H, 0xFF171E2Au);
+
+    /* Armored crimson & gold top trim bar */
+    fill_rect(fb, 0, 0, UI_TEX_W, 2, 0xFFD82820u);
+    fill_rect(fb, 0, 2, UI_TEX_W, 1, 0xFFFFB830u);
+    fill_rect(fb, 0, 3, UI_TEX_W, 1, 0xFF070A0Fu);
+
+    /* Dedicated bottom steel footer bar */
+    fill_rect(fb, 0, 340, UI_TEX_W, 20, 0xF0090C12u);
+    fill_rect(fb, 0, 340, UI_TEX_W, 1, 0xFF3A485Cu);
 }
 
 int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
               int rom_loaded, const char *rom_title, double measured_fps, u32 now_ms) {
-    int show_toast = (ui->toast[0] != '\0' && now_ms < ui->toast_until_ms);
-    int show_hud   = rom_loaded && (cfg->show_hud || (np->role != NET_OFF));
+    int toast_active = (ui->toast[0] != '\0' && now_ms < ui->toast_until_ms);
+    int show_hud = (cfg->show_hud && !ui->menu_open && rom_loaded);
 
-    if (rom_loaded && !ui->menu_open && !show_toast && !show_hud) {
-        return 0;
-    }
+    if (!ui->menu_open && !toast_active && !show_hud && rom_loaded) return 0;
 
     memset(ui->pixels, 0, sizeof(ui->pixels));
+    u32 *fb = ui->pixels;
 
-    /* If no cartridge is inserted, draw Launcher backdrop / full Launcher UI */
-    if (!rom_loaded) {
-        if (!ui->menu_open) {
-            render_launcher_screen(ui, now_ms);
-            if (show_toast) {
-                int tw = (int)strlen(ui->toast) * 8 + 16;
-                if (tw > UI_TEX_W - 16) tw = UI_TEX_W - 16;
-                fill_rect(ui->pixels, 8, UI_TEX_H - 42, tw, 18, 0xE80A1C30u);
-                draw_border(ui->pixels, 8, UI_TEX_H - 42, tw, 18, 0xFF38D0FFu);
-                draw_text_clipped(ui->pixels, 16, UI_TEX_H - 37, 8 + tw - 6, ui->toast, 0xFFFFFFFFu);
-            }
-            return 1;
-        } else {
-            render_launcher_backdrop(ui->pixels, now_ms);
+    /* Empty Cartridge Launcher */
+    if (!rom_loaded && !ui->menu_open) {
+        render_launcher_backdrop(fb, now_ms);
+        draw_text_metal_2x(fb, 192, 10, "CONTRA HARD COMP",
+                           0xFFFFE878u, 0xFFFF9820u, 0xFFD83020u);
+        draw_text_centered(fb, 0, 29, UI_TEX_W, "MEGA DRIVE ARMORED PC CLIENT", 0xFFAEC0D6u);
+
+        int pulse = (int)((now_ms / 400u) & 1u);
+        u32 slot_hi = ui->launcher_slot_hover ? 0xFFFFC040u : (pulse ? 0xFF70849Eu : 0xFF4E5F76u);
+        draw_bevel_panel(fb, L_SLOT_X, L_SLOT_Y, L_SLOT_W, L_SLOT_H,
+                         0xFF121720u, slot_hi, 0xFF06080Du, 1);
+
+        /* Left & right bezel power LEDs */
+        u32 led_col = ui->launcher_slot_hover ? 0xFFFFC038u : (pulse ? 0xFFE83024u : 0xFF6E1814u);
+        fill_rect(fb, L_SLOT_X + 16, L_SLOT_Y + 31, 6, 6, 0xFF07090Du);
+        fill_rect(fb, L_SLOT_X + 17, L_SLOT_Y + 32, 4, 4, led_col);
+        fill_rect(fb, L_SLOT_X + L_SLOT_W - 22, L_SLOT_Y + 31, 6, 6, 0xFF07090Du);
+        fill_rect(fb, L_SLOT_X + L_SLOT_W - 21, L_SLOT_Y + 32, 4, 4, led_col);
+
+        /* Recessed black cartridge connector bay */
+        int slot_in_x = L_SLOT_X + 46, slot_in_y = L_SLOT_Y + 18;
+        int slot_in_w = L_SLOT_W - 92, slot_in_h = 30;
+        fill_rect(fb, slot_in_x, slot_in_y, slot_in_w, slot_in_h, 0xFF05070Au);
+        draw_border(fb, slot_in_x, slot_in_y, slot_in_w, slot_in_h,
+                    ui->launcher_slot_hover ? 0xFFFFB830u : 0xFF3E4C60u);
+        for (int px = slot_in_x + 18; px < slot_in_x + slot_in_w - 18; px += 12) {
+            fill_rect(fb, px, slot_in_y + 18, 7, 9, 0xFF9C7228u);
+            fill_rect(fb, px + 1, slot_in_y + 19, 5, 3, 0xFFFFD45Cu);
         }
-    }
-
-    /* Top HUD status bar (when game is running) */
-    if (show_hud) {
-        fill_rect(ui->pixels, 0, 0, UI_TEX_W, 14, 0xB808101Eu);
-        char line[128];
-        const char *ar = (cfg->aspect == ASPECT_CLASSIC_4_3) ? "4:3" : "FULL";
-        snprintf(line, sizeof(line), "CONTRA HARD COMP | %5.1f FPS | %dx%d %s %s SL:%d",
-                 measured_fps,
-                 g_res_presets[cfg->res_index].w, g_res_presets[cfg->res_index].h,
-                 ar, cfg->audio_mono ? "MONO" : "STEREO", cfg->save_slot);
-        draw_text_clipped(ui->pixels, 6, 3, UI_TEX_W - 156, line, 0xFFE8F4FFu);
-
-        if (np->role != NET_OFF) {
-            char lstr[64];
-            if (np->state == NET_STATE_CONNECTED) {
-                snprintf(lstr, sizeof(lstr), "NET %s %ums",
-                         np->role == NET_HOST ? "P1" : "P2", np->ping_ms);
-                draw_text(ui->pixels, UI_TEX_W - (int)strlen(lstr) * 8 - 8, 3, lstr, 0xFF40FF80u);
-            } else {
-                snprintf(lstr, sizeof(lstr), "%.18s", np->status_msg);
-                draw_text(ui->pixels, UI_TEX_W - (int)strlen(lstr) * 8 - 8, 3, lstr, 0xFFFFD040u);
-            }
-        } else {
-            draw_text(ui->pixels, UI_TEX_W - 144, 3, "ESC:MENU F5/F8:SV", 0xFF90B8D8u);
-        }
-    }
-
-    /* Toast notification (shown when menu is closed) */
-    if (show_toast && !ui->menu_open) {
-        int tw = (int)strlen(ui->toast) * 8 + 16;
-        if (tw > UI_TEX_W - 16) tw = UI_TEX_W - 16;
-        fill_rect(ui->pixels, 8, UI_TEX_H - 26, tw, 18, 0xD80A1C30u);
-        draw_border(ui->pixels, 8, UI_TEX_H - 26, tw, 18, 0xFF38D0FFu);
-        draw_text_clipped(ui->pixels, 16, UI_TEX_H - 21, 8 + tw - 6, ui->toast, 0xFFFFFFFFu);
-    }
-
-    /* Controls & Key Rebinding Submenu */
-    if (ui->menu_open && ui->page >= 1) {
-        int mx = 32, my = 16, mw = 576, mh = 340;
-        fill_rect(ui->pixels, mx, my, mw, mh, 0xEE081224u);
-        draw_border(ui->pixels, mx, my, mw, mh, 0xFF38C8FFu);
-        fill_rect(ui->pixels, mx + 1, my + 1, mw - 2, 16, 0xFF102848u);
-        draw_text_clipped(ui->pixels, mx + 12, my + 5, mx + mw - 10,
-                          "CONTRA HARD COMP - CONTROLS & KEYBOARD / GAMEPAD", 0xFF60E8FFu);
-
-        const int *keys = (ui->page == 1) ? cfg->keys_p1 : cfg->keys_p2;
-        const char *gp_name = (cfg->gamepad_layout == GP_LAYOUT_CLASSIC_GENESIS)
-            ? "Classic Genesis (X=A, A=B, B=C)"
-            : "Modern Action   (X=B, A=C, B=A)";
-
-        char labels[CI_COUNT][96];
-        snprintf(labels[CI_BACK],           96, "<< Back to Main Menu  [Backspace]");
-        snprintf(labels[CI_PLAYER_TAB],     96, "Editing Keys For : < Player %d >", ui->page);
-        snprintf(labels[CI_GAMEPAD_LAYOUT], 96, "Gamepad Layout   : < %s >", gp_name);
-        for (int b = 0; b < KEY_BIND_COUNT; b++) {
-            char kn[32];
-            ui_vk_name(keys[b], kn, sizeof(kn));
-            if (ui->rebinding_idx == b) {
-                snprintf(labels[CI_BIND_0 + b], 96, "  %-20s : >>> PRESS ANY KEY (ESC=Cancel) <<<", s_bind_names[b]);
-            } else {
-                snprintf(labels[CI_BIND_0 + b], 96, "  %-20s : [ %-8s ]   (Enter to Rebind)", s_bind_names[b], kn);
-            }
-        }
-        snprintf(labels[CI_RESET_DEFAULTS], 96, "Reset All Keyboard Keys to Default");
-
-        int y0 = my + 22;
-        for (int i = 0; i < CI_COUNT; i++) {
-            int ry = y0 + i * 15;
-            u32 tc = (ui->rebinding_idx >= 0 && i == CI_BIND_0 + ui->rebinding_idx) ? 0xFF40FF80u : 0xFFD0DCE8u;
-            if (i == ui->cursor) {
-                fill_rect(ui->pixels, mx + 6, ry - 2, mw - 12, 13, 0xFF1A4678u);
-                if (ui->rebinding_idx < 0) tc = 0xFFFFFF60u;
-                draw_text(ui->pixels, mx + 10, ry, ">", 0xFF40E8FFu);
-            }
-            draw_text_clipped(ui->pixels, mx + 22, ry, mx + mw - 10, labels[i], tc);
+        draw_text_centered(fb, L_SLOT_X, L_SLOT_Y + 58, L_SLOT_W,
+                           ui->launcher_slot_hover ? ">> CLICK TO INSERT ROM <<" : "[  INSERT CARTRIDGE  ]",
+                           ui->launcher_slot_hover ? 0xFFFFD048u : 0xFFF0F4FAu);
+        draw_text_centered(fb, L_SLOT_X, L_SLOT_Y + 76, L_SLOT_W,
+                           "Supports US / JP / EU Probotector + .ips", 0xFF9AB0C8u);
+        if (ui->launcher_status[0]) {
+            draw_text_centered(fb, 20, L_SLOT_Y + L_SLOT_H + 9, 600, ui->launcher_status,
+                               ui->launcher_status_is_err ? 0xFFFF5848u : 0xFFFFC040u);
         }
 
-        const char *cl1 = "", *cl2 = "";
-        get_ctrl_menu_help(ui->cursor, ui->page, ui->rebinding_idx, cfg->gamepad_layout, &cl1, &cl2);
-        draw_info_box(ui->pixels, mx + 8, my + 266, mw - 16, 44, "CONTROL INFO:", cl1, cl2);
+        static const char *l_labels[LI_COUNT] = {
+            "INSERT ROM CARTRIDGE...", "SCAN FOLDER FOR ROM", "SETTINGS", "EXIT"
+        };
+        for (int i = 0; i < LI_COUNT; i++) {
+            int by = L_BTN_Y0 + i * L_BTN_STEP;
+            int sel = (i == ui->launcher_cursor);
+            draw_bevel_panel(fb, L_BTN_X, by, L_BTN_W, L_BTN_H,
+                             sel ? 0xFF282026u : 0xFF141A24u,
+                             sel ? 0xFF8C7050u : 0xFF425064u,
+                             0xFF07090Du, 0);
+            if (sel) {
+                fill_rect(fb, L_BTN_X + 1, by + 1, 4, L_BTN_H - 2, 0xFFE83024u);
+                fill_rect(fb, L_BTN_X + 5, by + 1, 1, L_BTN_H - 2, 0xFFFFB830u);
+                draw_text(fb, L_BTN_X + 14, by + 8, ">", 0xFFFFC040u);
+                draw_text_right(fb, L_BTN_X + L_BTN_W - 14, by + 8, "<", 0xFFFFC040u);
+            }
+            draw_text_centered(fb, L_BTN_X, by + 8, L_BTN_W, l_labels[i], sel ? 0xFFFFFFFFu : 0xFFC0CEDEu);
+        }
 
-        const char *cfoot = "Enter:Rebind  |  Left/Right:Switch  |  Bksp:Back  |  ESC:Close";
-        draw_text_clipped(ui->pixels, mx + (mw - (int)strlen(cfoot) * 8) / 2, my + mh - 14,
-                          mx + mw - 8, cfoot, 0xFF88D0F0u);
+        const char *hl1 = "", *hl2 = "";
+        get_launcher_help(ui->launcher_cursor, ui->launcher_slot_hover, &hl1, &hl2);
+        draw_info_box(fb, 36, 292, 568, 40, "INFO", hl1, hl2);
+        draw_text_centered(fb, 0, 346, UI_TEX_W,
+                           "Click Slot or Drag & Drop ROM   ESC: Settings   Alt+Enter: Fullscreen",
+                           0xFF9AB0C8u);
+        if (toast_active) {
+            draw_bevel_panel(fb, 110, 314, 420, 22, 0xF0181C26u, 0xFFFFB830u, 0xFF07090Du, 0);
+            draw_text_centered(fb, 110, 321, 420, ui->toast, 0xFFFFE878u);
+        }
         return 1;
     }
 
-    /* Main Pause / Settings Menu (scrollable viewport + live Option Info Box) */
-    if (ui->menu_open && ui->page == 0) {
-        int mx = 32, my = 16, mw = 576, mh = 340;
-        fill_rect(ui->pixels, mx, my, mw, mh, 0xEE081224u);
-        draw_border(ui->pixels, mx, my, mw, mh, 0xFF38C8FFu);
-        fill_rect(ui->pixels, mx + 1, my + 1, mw - 2, 16, 0xFF102848u);
-        draw_text_clipped(ui->pixels, mx + 12, my + 5, mx + mw - 10,
-                          "CONTRA HARD COMP - CARTRIDGE / VIDEO / AUDIO / ONLINE", 0xFF60E8FFu);
+    /* Compact top FPS HUD bar */
+    if (show_hud) {
+        fill_rect(fb, 0, 0, UI_TEX_W, 14, 0xC80D1118u);
+        fill_rect(fb, 0, 14, UI_TEX_W, 1, 0xFF3E4C60u);
+        char hud[128];
+        snprintf(hud, sizeof(hud), "FPS:%4.1f | %s | %s | %s | SLOT:%d | ESC:MENU",
+                 measured_fps,
+                 cfg->audio_mono ? "MONO" : "STEREO",
+                 cfg->jp_3hit_lifebar ? "3-HIT" : "1-HIT",
+                 cfg->jp_unlim_cont ? "INF-C" : "5-CONT",
+                 cfg->save_slot);
+        draw_text(fb, 8, 3, hud, 0xFFF0F4FAu);
+    }
 
-        const char *aspect_names[2] = { "Classic 4:3", "Stretch 16:9" };
-        const char *filter_names[3] = { "Sharp Bilinear", "Pixel Nearest", "CRT Scanlines" };
-        int asp_idx = (cfg->aspect == ASPECT_STRETCH_FULL) ? 1 : 0;
+    /* Authentic Contra: Hard Corps Armored Steel Tabbed Settings Overlay */
+    if (ui->menu_open) {
+        fill_rect(fb, 0, 0, UI_TEX_W, UI_TEX_H, 0xCC06080Du);
+        draw_bevel_panel(fb, 10, 6, 620, 332, 0xF4121720u, 0xFF5E7088u, 0xFF06080Du, 1);
 
-        char labels[MI_COUNT][96];
-        snprintf(labels[MI_RESUME],        96, "%s", rom_loaded ? "Resume Game" : "<< Back to Cartridge Launcher");
-        snprintf(labels[MI_ROM_INSERT],    96, ">> Cartridge: %s",
-                 rom_loaded ? "Insert / Change ROM..." : "Insert ROM (Browse File)...");
-        if (rom_loaded) {
-            snprintf(labels[MI_ROM_EJECT], 96, ">> Cartridge: Eject ROM [%.38s]",
-                     (rom_title && rom_title[0]) ? rom_title : "LOADED");
+        /* Armored header strip with Contra Crimson & Gold top edge */
+        fill_rect(fb, 11, 7, 618, 19, 0xFF171D28u);
+        fill_rect(fb, 10, 6, 620, 2, 0xFFD82820u);
+        fill_rect(fb, 10, 8, 620, 1, 0xFFFFB830u);
+
+        draw_text_metal(fb, 20, 12, "CONTRA HARD COMP",
+                        0xFFFFE878u, 0xFFFF9820u, 0xFFD83020u);
+        if (rom_loaded && rom_title && rom_title[0]) {
+            draw_text_right(fb, 618, 12, rom_title, 0xFFD8E4F2u);
         } else {
-            snprintf(labels[MI_ROM_EJECT], 96, "   Cartridge: [Slot Empty]");
+            draw_text_right(fb, 618, 12, "[NO CARTRIDGE]", 0xFFFF7858u);
         }
-        snprintf(labels[MI_CONTROLS],      96, ">> Controls: Keyboard Rebind & Gamepad Layout...");
-        snprintf(labels[MI_LIFE_MODE],     96, "3-Hit Lifebar  : < %s >", cfg->jp_3hit_lifebar ? "ON  (3-Hit JP)" : "OFF (1-Hit Classic)");
-        snprintf(labels[MI_UNLIM_CONT],    96, "Unlim Continues: < %s >", cfg->jp_unlim_cont ? "ON  (Unlimited JP)" : "OFF (5 Continues)");
-        snprintf(labels[MI_RES],           96, "Resolution     : < %s >", g_res_presets[cfg->res_index].label);
-        snprintf(labels[MI_FULLSCREEN],    96, "Display Mode   : < %s >", cfg->fullscreen ? "Borderless Fullscreen" : "Windowed");
-        snprintf(labels[MI_ASPECT],        96, "Aspect Mode    : < %s >", aspect_names[asp_idx]);
-        snprintf(labels[MI_FILTER],        96, "Video Filter   : < %s >", filter_names[cfg->filter]);
-        snprintf(labels[MI_AUDIO_MODE],    96, "Audio Channels : < %s >", cfg->audio_mono ? "MONO" : "STEREO");
-        snprintf(labels[MI_GUNFIRE_SFX],   96, "Gunfire SFX    : < %s >", cfg->uninterrupted_gunfire ? "UNINTERRUPTED (PC)" : "Original Genesis");
-        snprintf(labels[MI_VOLUME],        96, "Audio Volume   : < %d%% >", cfg->volume);
-        snprintf(labels[MI_SAVE_SLOT],     96, "Save Slot      : < Slot %d (%s) >", cfg->save_slot, savestate_slot_exists(cfg->save_slot) ? "SAVED" : "Empty");
-        snprintf(labels[MI_SAVE_NOW],      96, "  >> Quick Save Slot %d [F5]", cfg->save_slot);
-        snprintf(labels[MI_LOAD_NOW],      96, "  >> Quick Load Slot %d [F8]", cfg->save_slot);
-        snprintf(labels[MI_ONLINE_CODE],   96, "ONLINE WORLD: Room Code : %s%s",
-                 cfg->room_code[0] ? cfg->room_code : "7777",
-                 ui->editing_room ? "_" : "  [Enter=Edit]");
-        snprintf(labels[MI_ONLINE_CREATE], 96, "  >> ONLINE: Create Room (Player 1, Any Country!)");
-        snprintf(labels[MI_ONLINE_JOIN],   96, "  >> ONLINE: Join Room   (Player 2, Any Country!)");
-        snprintf(labels[MI_LAN_HOST],      96, "LAN Local: Host (UDP %u)", cfg->lan_port);
-        snprintf(labels[MI_LAN_SCAN],      96, "LAN Local: Scan Network%s%s",
-                 np->discovered_ip[0] ? " -> " : "", np->discovered_ip);
-        snprintf(labels[MI_LAN_IP],        96, "LAN Local: Target IP  : %s%s", cfg->lan_ip, ui->editing_ip ? "_" : " [Enter]");
-        snprintf(labels[MI_LAN_JOIN],      96, "LAN Local: Join IP (Player 2)");
-        snprintf(labels[MI_LAN_DISC],      96, "Net: Disconnect [%s]", np->status_msg);
-        snprintf(labels[MI_LAN_DELAY],     96, "Net Input Delay: < %d fr > (LAN:2, World:5-8)", cfg->lan_delay);
-        snprintf(labels[MI_SPRITE_LIMIT],  96, "No Sprite Limit: < %s >", cfg->no_sprite_limit ? "ON" : "OFF");
-        snprintf(labels[MI_HUD],           96, "Show HUD Bar   : < %s > [F2]", cfg->show_hud ? "ON" : "OFF");
-        snprintf(labels[MI_RESET],         96, "Reset Game");
-        snprintf(labels[MI_EXIT],          96, "Exit to Desktop");
 
-        /* Keep cursor visible inside scrollable 20-row viewport */
-        if (ui->cursor < ui->menu_scroll) ui->menu_scroll = ui->cursor;
-        if (ui->cursor >= ui->menu_scroll + MAIN_MENU_VISIBLE_ROWS) {
-            ui->menu_scroll = ui->cursor - MAIN_MENU_VISIBLE_ROWS + 1;
-        }
-        int max_scroll = MI_COUNT - MAIN_MENU_VISIBLE_ROWS;
-        if (max_scroll < 0) max_scroll = 0;
-        if (ui->menu_scroll < 0) ui->menu_scroll = 0;
-        if (ui->menu_scroll > max_scroll) ui->menu_scroll = max_scroll;
-
-        int y0 = my + 22;
-        int list_h = MAIN_MENU_VISIBLE_ROWS * 12;
-        int text_max_x = mx + mw - 18;
-        for (int row = 0; row < MAIN_MENU_VISIBLE_ROWS; row++) {
-            int i = ui->menu_scroll + row;
-            if (i >= MI_COUNT) break;
-            int ry = y0 + row * 12;
-            u32 tc = 0xFFD0DCE8u;
-            if (i == MI_ROM_INSERT) tc = 0xFF60FFA0u;
-            else if (i == MI_ROM_EJECT) tc = rom_loaded ? 0xFFFF8860u : 0xFF687888u;
-            else if (i == MI_CONTROLS) tc = 0xFFFFB860u;
-            else if (i >= MI_LIFE_MODE && i <= MI_UNLIM_CONT) tc = 0xFF80F0FFu;
-            else if (i >= MI_ONLINE_CODE && i <= MI_ONLINE_JOIN) tc = 0xFF60FF90u;
-            if (i == ui->cursor) {
-                fill_rect(ui->pixels, mx + 6, ry - 2, mw - 20, 11, 0xFF1A4678u);
-                tc = 0xFFFFFF60u;
-                draw_text(ui->pixels, mx + 10, ry, ">", 0xFF40E8FFu);
+        /* Top Tab Bar */
+        fill_rect(fb, 14, TAB_BAR_Y + TAB_BAR_H, 612, 1, 0xFF4A5A70u);
+        for (int t = 0; t < TAB_COUNT; t++) {
+            int active = (ui->tab == t);
+            draw_bevel_panel(fb, s_tab_x[t], TAB_BAR_Y, s_tab_w[t], TAB_BAR_H,
+                             active ? 0xFF242E3Eu : 0xFF10151Eu,
+                             active ? 0xFF788DA8u : 0xFF2E3848u,
+                             0xFF070A0Fu, 0);
+            if (active) {
+                fill_rect(fb, s_tab_x[t] + 1, TAB_BAR_Y + TAB_BAR_H - 3, s_tab_w[t] - 2, 2, 0xFFD82820u);
+                fill_rect(fb, s_tab_x[t] + 1, TAB_BAR_Y + TAB_BAR_H - 1, s_tab_w[t] - 2, 1, 0xFFFFB830u);
             }
-            draw_text_clipped(ui->pixels, mx + 22, ry, text_max_x, labels[i], tc);
+            draw_text_centered(fb, s_tab_x[t], TAB_BAR_Y + 6, s_tab_w[t], s_tab_labels[t],
+                               active ? 0xFFFFE878u : 0xFF96A6BCu);
         }
 
-        /* Sleek scrollbar on the right side of the options list */
-        if (max_scroll > 0) {
-            int sb_x = mx + mw - 10;
-            int sb_y = y0 - 2;
-            int sb_h = list_h;
-            fill_rect(ui->pixels, sb_x, sb_y, 4, sb_h, 0xFF122640u);
-            int thumb_h = (sb_h * MAIN_MENU_VISIBLE_ROWS) / MI_COUNT;
-            if (thumb_h < 20) thumb_h = 20;
-            int thumb_y = sb_y + ((sb_h - thumb_h) * ui->menu_scroll) / max_scroll;
-            fill_rect(ui->pixels, sb_x, thumb_y, 4, thumb_h, 0xFF40C8FFu);
-        }
-
-        /* Dedicated live Option Explanation Box (updates for every highlighted option!) */
-        const char *ml1 = "", *ml2 = "";
-        get_main_menu_help(ui->cursor, rom_loaded, &ml1, &ml2);
-        char info_tag[64];
-        if (show_toast) {
-            snprintf(info_tag, sizeof(info_tag), "NOTICE: %.52s", ui->toast);
+        /* Active Tab Content */
+        if (ui->tab == TAB_CONTROLS) {
+            render_controls_tab(fb, ui, cfg, now_ms);
         } else {
-            snprintf(info_tag, sizeof(info_tag), "OPTION INFO  (%d / %d):", ui->cursor + 1, MI_COUNT);
+            render_standard_tab(fb, ui, cfg, np, rom_loaded);
         }
-        draw_info_box(ui->pixels, mx + 8, my + 266, mw - 16, 44, info_tag, ml1, ml2);
 
-        /* Clean, short, centered bottom key legend - guaranteed well inside borders at any resolution */
-        const char *mfoot = "Arrows:Nav  |  Enter:Select  |  Alt+Enter:Full  |  F4:4:3";
-        draw_text_clipped(ui->pixels, mx + (mw - (int)strlen(mfoot) * 8) / 2, my + mh - 14,
-                          mx + mw - 8, mfoot, 0xFF88D0F0u);
+        /* Contextual Info Box (safely inside outer chassis) */
+        const char *tag = "", *hl1 = "", *hl2 = "";
+        get_tab_help(ui, rom_loaded, &tag, &hl1, &hl2);
+        draw_info_box(fb, 20, 296, 600, 36, tag, hl1, hl2);
+
+        /* Dedicated Footer Strip (completely below outer chassis) */
+        fill_rect(fb, 0, 340, UI_TEX_W, 20, 0xF0090C12u);
+        fill_rect(fb, 0, 340, UI_TEX_W, 1, 0xFF3A485Cu);
+        draw_text_centered(fb, 0, 346, UI_TEX_W,
+                           "Q/E/TAB: Tab   Arrows: Move   Enter/Click: Select   ESC: Close",
+                           0xFF9AB0C8u);
+    }
+
+    if (toast_active) {
+        int ty = ui->menu_open ? 286 : 326;
+        draw_bevel_panel(fb, 110, ty, 420, 22, 0xF0181C26u, 0xFFFFB830u, 0xFF07090Du, 0);
+        draw_text_centered(fb, 110, ty + 7, 420, ui->toast, 0xFFFFE878u);
     }
 
     return 1;

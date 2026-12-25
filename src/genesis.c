@@ -8,6 +8,9 @@ void genesis_init(Genesis *g) {
     g->vdp.widescreen_enable = 0;
     g->vdp.no_sprite_limit = 1;
     g->uninterrupted_gunfire = 1;
+    g->starting_lives = 3u;
+    g->same_char_2p = 0u;
+    g->skip_cutscenes = 1u;
     genesis_reset(g);
 }
 
@@ -68,6 +71,9 @@ void genesis_reset(Genesis *g) {
     u8 ugf = g->uninterrupted_gunfire;
     u8 h3  = g->jp_3hit_lifebar;
     u8 uc  = g->jp_unlim_cont;
+    u8 sl  = g->starting_lives ? g->starting_lives : 3u;
+    u8 sc2 = g->same_char_2p;
+    u8 sk  = g->skip_cutscenes;
     u8 gha = g->gameplay_hooks_active;
     u8 use_rc = (u8)(g_rom_recomp_match ? 1 : 0);
 
@@ -83,6 +89,9 @@ void genesis_reset(Genesis *g) {
     g->uninterrupted_gunfire = ugf;
     g->jp_3hit_lifebar = h3;
     g->jp_unlim_cont = uc;
+    g->starting_lives = sl;
+    g->same_char_2p = sc2;
+    g->skip_cutscenes = sk;
     g->gameplay_hooks_active = gha;
     g->cont_hook_returning = 0;
     g->open_client_menu_req = 0;
@@ -225,14 +234,25 @@ static void enqueue_hud_hp_refresh(Genesis *g, int player, u8 cur_hp, u8 max_hp)
     }
 }
 
-void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont) {
+void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont,
+                                 int starting_lives, int same_char_2p, int skip_cutscenes) {
     u8 new_h3 = (u8)(jp_3hit_lifebar ? 1 : 0);
     u8 prev_h3 = g->jp_3hit_lifebar;
     u8 was_active = g->gameplay_hooks_active;
 
+    if (starting_lives < 3) starting_lives = 3;
+    if (starting_lives > 5) starting_lives = 5;
+
     g->jp_3hit_lifebar       = new_h3;
     g->jp_unlim_cont         = (u8)(jp_unlim_cont ? 1 : 0);
+    g->starting_lives        = (u8)starting_lives;
+    g->same_char_2p          = (u8)(same_char_2p ? 1 : 0);
+    g->skip_cutscenes        = (u8)(skip_cutscenes ? 1 : 0);
     g->gameplay_hooks_active = 1u; /* Menu settings ALWAYS take priority over ROM region defaults! */
+
+    /* Keep live starting-lives word in sync */
+    g->ram[0xFA52u] = 0u;
+    g->ram[0xFA53u] = g->starting_lives;
 
     /* Live mid-game sync when switching 3-Hit Lifebar ON/OFF while playing */
     if ((!was_active || prev_h3 != new_h3) && g->ram[0xA080u] != 0u) {
@@ -358,6 +378,116 @@ int genesis_try_rom_hook(Genesis *g, u32 pc) {
         c->a[7] += 4u;
         c->cycles -= 20;
         c->total_cycles += 20ull;
+        return 1;
+    }
+
+    /* 5. Copyright screen skip with Start (bidirectional: OFF enforces original timer even on M.I.J.E.T. IPS!) */
+    if (pc == g_rom_patches.copyright_wait_addr && pc != 0u) {
+        if (g->skip_cutscenes && ((g->ram[0xA062u] | g->ram[0xA066u]) & 0x80u)) {
+            bus_write16(g, 0xFFFFA400u, 0u);
+            c->pc = pc + 6u;
+        } else {
+            u16 rem = (u16)(bus_read16(g, 0xFFFFA400u) - 1u);
+            bus_write16(g, 0xFFFFA400u, rem);
+            c->pc = (rem != 0u) ? (pc + 16u) : (pc + 6u);
+        }
+        c->cycles -= 20;
+        c->total_cycles += 20ull;
+        return 1;
+    }
+
+    /* 6. Briefing / cutscene text skip (Start) & fast-scroll (B or C) */
+    if (pc == g_rom_patches.text_skip_addr && pc != 0u) {
+        g->ram[0xA311u] = 1u;
+        if (g->skip_cutscenes) {
+            if ((g->ram[0xA060u] | g->ram[0xA064u]) & 0x80u) {
+                u32 ptr = bus_read32(g, 0xFFFFA312u);
+                if (ptr < g_rom_size) {
+                    for (int k = 0; k < 2048 && ptr < g_rom_size; k++) {
+                        if (bus_read8(g, ptr) >= 0x80u) break;
+                        ptr++;
+                    }
+                    bus_write32(g, 0xFFFFA312u, ptr);
+                }
+                if (g_rom_patches.text_fast_target != 0u) {
+                    c->pc = g_rom_patches.text_fast_target;
+                } else {
+                    c->pc = bus_read32(g, c->a[7]);
+                    c->a[7] += 4u;
+                }
+            } else if (((g->ram[0xA060u] | g->ram[0xA064u]) & 0x30u) &&
+                       g_rom_patches.text_fast_target != 0u) {
+                c->pc = g_rom_patches.text_fast_target;
+            } else {
+                c->pc = bus_read32(g, c->a[7]);
+                c->a[7] += 4u;
+            }
+        } else {
+            if (((g->ram[0xA060u] | g->ram[0xA064u]) & 0x10u) &&
+                g_rom_patches.text_fast_target != 0u) {
+                c->pc = g_rom_patches.text_fast_target;
+            } else {
+                c->pc = bus_read32(g, c->a[7]);
+                c->a[7] += 4u;
+            }
+        }
+        c->cycles -= 24;
+        c->total_cycles += 24ull;
+        return 1;
+    }
+
+    /* 7a. 2P Same Character check #1 (initial duplicate bump; bidirectional override over ANY ROM/IPS!) */
+    if (pc == g_rom_patches.same_char_init_addr && pc != 0u) {
+        if (g->same_char_2p) {
+            c->sr &= (u16)~SR_Z;
+        } else {
+            u8 p1 = g->ram[0xFA15u];
+            m68k_set_d8(c, 0, p1);
+            (void)m68k_sub8(c, g->ram[0xFA35u], p1);
+        }
+        c->pc = pc + 8u;
+        c->cycles -= 16;
+        c->total_cycles += 16ull;
+        return 1;
+    }
+
+    /* 7b. 2P Same Character checks #2 & #3 (LEFT / RIGHT cursor collision on character select) */
+    if ((pc == g_rom_patches.same_char_left_addr || pc == g_rom_patches.same_char_right_addr) && pc != 0u) {
+        if (g->same_char_2p) {
+            c->sr &= (u16)~SR_Z;
+        } else {
+            (void)m68k_sub8(c, 3u, g->ram[0xA081u]);
+        }
+        c->pc = pc + 6u;
+        c->cycles -= 12;
+        c->total_cycles += 12ull;
+        return 1;
+    }
+
+    /* 7c. 2P Same Character check #4 (mid-game join / spawn duplicate check) */
+    if (pc == g_rom_patches.same_char_join_addr && pc != 0u) {
+        u8 d7 = (u8)(c->d[7] & 3u);
+        m68k_set_d8(c, 7, d7);
+        if (g->same_char_2p) {
+            c->sr &= (u16)~SR_Z;
+        } else {
+            u8 other = bus_read8(g, c->a[6] + 0x15u);
+            (void)m68k_sub8(c, other, d7);
+        }
+        c->pc = pc + 8u;
+        c->cycles -= 16;
+        c->total_cycles += 16ull;
+        return 1;
+    }
+
+    /* 8. Starting Lives load (3..5 enforced on ANY ROM/IPS!) */
+    if (pc == g_rom_patches.lives_load_addr && pc != 0u) {
+        u16 lv = (u16)(g->starting_lives ? g->starting_lives : 3u);
+        m68k_set_d16(c, 6, lv);
+        c->sr = (u16)((c->sr & ~(SR_N | SR_Z | SR_V | SR_C)) | (lv == 0u ? SR_Z : 0u));
+        c->pc = pc + 4u;
+        c->cycles -= 12;
+        c->total_cycles += 12ull;
         return 1;
     }
 
