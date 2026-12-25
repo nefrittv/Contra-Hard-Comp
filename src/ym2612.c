@@ -51,7 +51,7 @@ static const u8 s_eg_shift[64] = {
 /* Hardware EG 8-cycle increment patterns for rates 0..63 */
 static const u8 s_eg_inc[64][8] = {
     {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,1,0,1,0,1,0,1}, {0,1,0,1,0,1,0,1}, /*  0- 3 */
-    {0,1,0,1,0,1,0,1}, {0,1,0,1,0,1,0,1}, {0,1,1,1,0,1,1,1}, {0,1,1,1,0,1,1,1}, /*  4- 7 */
+    {0,1,0,1,0,1,0,1}, {0,1,0,1,1,1,0,1}, {0,1,1,1,0,1,1,1}, {0,1,1,1,1,1,1,1}, /*  4- 7 */
     {0,1,0,1,0,1,0,1}, {0,1,0,1,1,1,0,1}, {0,1,1,1,0,1,1,1}, {0,1,1,1,1,1,1,1}, /*  8-11 */
     {0,1,0,1,0,1,0,1}, {0,1,0,1,1,1,0,1}, {0,1,1,1,0,1,1,1}, {0,1,1,1,1,1,1,1}, /* 12-15 */
     {0,1,0,1,0,1,0,1}, {0,1,0,1,1,1,0,1}, {0,1,1,1,0,1,1,1}, {0,1,1,1,1,1,1,1}, /* 16-19 */
@@ -73,18 +73,6 @@ static const u32 s_lfo_samples[8] = { 108, 77, 71, 67, 62, 44, 8, 5 };
 
 /* LFO AM right-shift per AMS (0..3) */
 static const u8 s_am_shift[4] = { 8, 3, 1, 0 };
-
-/* LFO PM base table (fms 0..7, fnum top 4 bits 0..7) */
-static const u8 s_pm_tab[8][8] = {
-    {0,0,0,0,0,0,0,0},
-    {0,0,0,0,1,1,1,1},
-    {0,0,0,1,1,1,2,2},
-    {0,0,1,1,2,2,3,3},
-    {0,0,1,2,2,2,3,4},
-    {0,0,2,3,4,4,5,6},
-    {0,0,4,6,8,8,10,12},
-    {0,0,8,12,16,16,20,24}
-};
 
 /* Register slot order: 0, 4, 8, C -> OP1, OP3, OP2, OP4 */
 static const int s_reg_to_op[4] = { 0, 2, 1, 3 };
@@ -143,7 +131,7 @@ static void ym_key_on_off(YMOp *op, u16 fnum, u8 block, int on) {
         if (eff_ar > 63) eff_ar = 63;
         if (eff_ar >= 62) {
             op->env_att = 0;
-            op->env_state = 2; /* Instant peak -> Decay */
+            op->env_state = (s_sl_tab[op->d1l] == 0) ? 3 : 2; /* Instant peak -> Decay (or Sustain if SL=0) */
         } else {
             op->env_state = 1; /* Attack */
         }
@@ -205,7 +193,7 @@ void ym2612_write(YM2612 *ym, int port, u8 val) {
                 if (ch < 6) {
                     YMChan *c = &ym->ch[ch];
                     u16 fn[4]; u8 bk[4];
-                    if (ch == 2 && (ym->ch3_mode & 1)) {
+                    if (ch == 2 && (ym->ch3_mode != 0)) {
                         fn[0] = ym->ch3_fnum[0]; bk[0] = ym->ch3_block[0];
                         fn[1] = ym->ch3_fnum[1]; bk[1] = ym->ch3_block[1];
                         fn[2] = ym->ch3_fnum[2]; bk[2] = ym->ch3_block[2];
@@ -310,6 +298,7 @@ static void ym_step_eg_op(YMOp *o, u32 eg_cnt, u16 fnum, u8 block) {
         if (o->ssg_eg & 0x01u) { /* Hold */
             if (o->ssg_eg & 0x02u) o->ssg_inv = 1;
             o->env_att = 512;
+            return;
         } else {
             if (o->ssg_eg & 0x02u) o->ssg_inv ^= 1u;
             else o->phase = 0;
@@ -320,6 +309,9 @@ static void ym_step_eg_op(YMOp *o, u32 eg_cnt, u16 fnum, u8 block) {
 
     int kc = ym_keycode(fnum, block);
     int rks = kc >> (3 - o->ks);
+
+    if (o->env_state == 1 && o->env_att == 0) o->env_state = 2;
+    if (o->env_state == 2 && o->env_att >= s_sl_tab[o->d1l]) o->env_state = 3;
 
     int rate = 0;
     if (o->env_state == 1)      rate = (o->ar == 0)  ? 0 : (o->ar * 2 + rks);
@@ -385,23 +377,34 @@ static void ym_step_eg_op(YMOp *o, u32 eg_cnt, u16 fnum, u8 block) {
 
 /* Hardware-exact OPN2 operator synthesis (14-bit signed output [-8192, +8191]) */
 static inline s32 ym_eval_op(YMOp *o, u16 fnum, u8 block, s32 mod_in, int fb_level, u32 lfo_am, u8 fms, u8 lfo_step) {
-    /* LFO Pitch Modulation (Vibrato) */
-    s32 fn_mod = (s32)fnum;
+    /* LFO Pitch Modulation (Vibrato - hardware-exact OPN2 12-bit fnum modulation) */
+    u32 fn12 = (u32)fnum << 1;
     if (fms > 0) {
-        int lfo_q = (lfo_step >> 2) & 7;
-        int pm_idx = (lfo_step & 32) ? (7 - lfo_q) : lfo_q;
-        s32 delta = (s32)s_pm_tab[fms][(fnum >> 7) & 7] * pm_idx;
-        delta >>= 3;
-        if (lfo_step & 64) delta = -delta;
-        fn_mod = (fn_mod * 2 + delta) >> 1;
-        if (fn_mod < 0) fn_mod = 0;
+        static const u8 pm_sh1[8][8] = {
+            {7,7,7,7,7,7,7,7}, {7,7,7,7,7,7,7,7}, {7,7,7,7,7,7,1,1}, {7,7,7,7,1,1,1,1},
+            {7,7,7,1,1,1,1,0}, {7,7,1,1,0,0,0,0}, {7,7,1,1,0,0,0,0}, {7,7,1,1,0,0,0,0}
+        };
+        static const u8 pm_sh2[8][8] = {
+            {7,7,7,7,7,7,7,7}, {7,7,7,7,2,2,2,2}, {7,7,7,2,2,2,7,2}, {7,7,2,2,7,2,2,2},
+            {7,7,2,7,7,7,2,7}, {7,7,7,2,7,7,2,1}, {7,7,7,2,7,7,2,1}, {7,7,7,2,7,7,2,1}
+        };
+        int lfo_pm = (lfo_step >> 2) & 0x1F;
+        int lfo_l = lfo_pm & 0x0F;
+        if (lfo_l & 8) lfo_l ^= 0x0F;
+        u32 fnum_h = (u32)fnum >> 4;
+        u32 fm = (fnum_h >> pm_sh1[fms][lfo_l]) + (fnum_h >> pm_sh2[fms][lfo_l]);
+        if (fms > 5) fm <<= (fms - 5);
+        fm >>= 2;
+        if (lfo_pm & 0x10) fn12 -= fm;
+        else               fn12 += fm;
+        fn12 &= 0xFFFu;
     }
 
     /* Hardware 20-bit Phase Generator */
     int kc = ym_keycode(fnum, block);
     s32 dt_mag = (s32)s_dt_tab[o->dt & 3][kc & 31];
     s32 dt_val = (o->dt & 4) ? -dt_mag : dt_mag;
-    u32 base = (u32)((((fn_mod << block) >> 1) + dt_val) & 0x1FFFF);
+    u32 base = (u32)((((fn12 << block) >> 2) + dt_val) & 0x1FFFF);
     u32 inc = (o->mul == 0) ? (base >> 1) : (base * o->mul);
     o->phase = (o->phase + inc) & 0xFFFFFu;
 
@@ -470,7 +473,7 @@ static void ym2612_tick_internal(YM2612 *ym) {
     for (int ci = 0; ci < 6; ci++) {
         YMChan *c = &ym->ch[ci];
         u16 fn[4]; u8 bk[4];
-        if (ci == 2 && (ym->ch3_mode & 1)) {
+        if (ci == 2 && (ym->ch3_mode != 0)) {
             fn[0] = ym->ch3_fnum[0]; bk[0] = ym->ch3_block[0];
             fn[1] = ym->ch3_fnum[1]; bk[1] = ym->ch3_block[1];
             fn[2] = ym->ch3_fnum[2]; bk[2] = ym->ch3_block[2];
@@ -574,13 +577,9 @@ void ym2612_sample(YM2612 *ym, s16 *out_l, s16 *out_r) {
     s32 fl = (s32)((double)ym->last_l + ((double)(ym->cur_l - ym->last_l) * frac));
     s32 fr = (s32)((double)ym->last_r + ((double)(ym->cur_r - ym->last_r) * frac));
 
-    /* Punchy Sega Genesis gain + smooth soft-clipper so single SFX hit loud without harsh clipping */
-    fl = (fl * 5) >> 2;
-    fr = (fr * 5) >> 2;
-    if (fl > 28000)      fl = 28000 + ((fl - 28000) >> 2);
-    else if (fl < -28000) fl = -28000 + ((fl + 28000) >> 2);
-    if (fr > 28000)      fr = 28000 + ((fr - 28000) >> 2);
-    else if (fr < -28000) fr = -28000 + ((fr + 28000) >> 2);
+    /* Clean headroom scaling; analog filtering & final soft-clip happen once in genesis.c */
+    fl = (fl * 7) >> 3;
+    fr = (fr * 7) >> 3;
     if (fl > 32767) fl = 32767; else if (fl < -32768) fl = -32768;
     if (fr > 32767) fr = 32767; else if (fr < -32768) fr = -32768;
     *out_l = (s16)fl;

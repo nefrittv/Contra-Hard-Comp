@@ -2,8 +2,8 @@
 
 /* SN76489 2dB-per-step logarithmic volume table (balanced to real Sega Genesis hardware!) */
 static const s16 s_psg_vol[16] = {
-    4800, 3813, 3029, 2406, 1911, 1518, 1206, 958,
-     761,  604,  480,  381,  303,  241,  191,   0
+    3400, 2701, 2145, 1704, 1354, 1075,  854,  678,
+     539,  428,  340,  270,  215,  170,  135,    0
 };
 
 void psg_reset(PSG *p) {

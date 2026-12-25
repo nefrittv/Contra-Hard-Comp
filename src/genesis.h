@@ -64,6 +64,11 @@ struct Genesis {
     u32    frame_count;
     double audio_acc;
 
+    /* Non-serialized analog output filter state (DC blocker HPF + gentle Model 1 LPF) */
+    double audio_hp_xl, audio_hp_yl;
+    double audio_hp_xr, audio_hp_yr;
+    double audio_lp_l,  audio_lp_r;
+
     /* Audio output for current frame (interleaved stereo s16: L, R) */
     s16    audio_buf[AUDIO_SAMPLES_PER_FRAME * 2];
     int    audio_samples_ready;

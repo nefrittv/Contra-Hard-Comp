@@ -89,6 +89,9 @@ void genesis_reset(Genesis *g) {
     g->tmss_locked = 0;
     g->frame_count = 0;
     g->audio_acc = 0.0;
+    g->audio_hp_xl = 0.0; g->audio_hp_yl = 0.0;
+    g->audio_hp_xr = 0.0; g->audio_hp_yr = 0.0;
+    g->audio_lp_l  = 0.0; g->audio_lp_r  = 0.0;
 
     vdp_reset(&g->vdp);
     g->vdp.widescreen_enable = ws;
@@ -618,11 +621,24 @@ static inline void genesis_emit_audio_sample(Genesis *g) {
         mr += (s32)symr + (s32)spsg;
     }
 
-    /* Gentle soft-clipper so simultaneous music + explosions + gunshots sound huge and clean */
-    if (ml > 29000)      ml = 29000 + ((ml - 29000) >> 2);
-    else if (ml < -29000) ml = -29000 + ((ml + 29000) >> 2);
-    if (mr > 29000)      mr = 29000 + ((mr - 29000) >> 2);
-    else if (mr < -29000) mr = -29000 + ((mr + 29000) >> 2);
+    /* 1st-order DC-blocking HPF (~30 Hz at 44100 Hz, R = 0.9957) */
+    double xl = (double)ml, xr = (double)mr;
+    g->audio_hp_yl = 0.9957 * (g->audio_hp_yl + xl - g->audio_hp_xl);
+    g->audio_hp_xl = xl;
+    g->audio_hp_yr = 0.9957 * (g->audio_hp_yr + xr - g->audio_hp_xr);
+    g->audio_hp_xr = xr;
+
+    /* Gentle 1st-order Genesis Model 1 LPF (~5.5 kHz at 44100 Hz, alpha = 0.55) */
+    g->audio_lp_l += 0.55 * (g->audio_hp_yl - g->audio_lp_l);
+    g->audio_lp_r += 0.55 * (g->audio_hp_yr - g->audio_lp_r);
+    ml = (s32)g->audio_lp_l;
+    mr = (s32)g->audio_lp_r;
+
+    /* Gentle soft-clipper so simultaneous music + explosions + gunshots sound clean */
+    if (ml > 30000)       ml = 30000 + ((ml - 30000) >> 2);
+    else if (ml < -30000) ml = -30000 + ((ml + 30000) >> 2);
+    if (mr > 30000)       mr = 30000 + ((mr - 30000) >> 2);
+    else if (mr < -30000) mr = -30000 + ((mr + 30000) >> 2);
     if (ml > 32767) ml = 32767; else if (ml < -32768) ml = -32768;
     if (mr > 32767) mr = 32767; else if (mr < -32768) mr = -32768;
     g->audio_buf[g->audio_samples_ready * 2 + 0] = (s16)ml;
