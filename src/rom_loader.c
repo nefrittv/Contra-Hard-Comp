@@ -710,6 +710,22 @@ static void rom_extract_ui_assets(const u8 *rom, u32 rom_size) {
         memcpy(g_rom_ui_assets.font_8x8[0x5C - 0x20], backslash_glyph, 8u);
     }
 
+    /* Sanity-check that extracted uppercase glyphs 'F', 'L', 'R' are genuine Latin letters
+     * (Russian-translated ROMs replace ASCII A..Z tiles with Cyrillic А..Я, which would turn
+     * our English UI into garbled pseudo-Cyrillic). Fall back to built-in Latin font if not. */
+    {
+        const u8 *gf = g_rom_ui_assets.font_8x8['F' - 0x20];
+        const u8 *gl = g_rom_ui_assets.font_8x8['L' - 0x20];
+        const u8 *gr = g_rom_ui_assets.font_8x8['R' - 0x20];
+        int f_ok = (((gf[3] | gf[4]) & 0x1Cu) >= 0x0Cu); /* Latin 'F' has a middle crossbar; Cyrillic 'Г' does not */
+        int l_ok = (((gl[6] | gl[7]) & 0x38u) == 0x38u); /* Latin 'L' has a bottom bar; Cyrillic 'Л' does not */
+        int r_ok = ((gr[2] & gr[3] & gr[4] & gr[5] & gr[6] & 0x07u) != 0u); /* Latin 'R' stem is on left; Cyrillic 'Я' on right */
+        if (!f_ok || !l_ok || !r_ok) {
+            memset(&g_rom_ui_assets, 0, sizeof(g_rom_ui_assets));
+            return;
+        }
+    }
+
     g_rom_ui_assets.has_font = 1;
 }
 
