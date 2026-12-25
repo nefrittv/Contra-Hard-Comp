@@ -53,5 +53,6 @@ void vdp_write_control(Genesis *g, u16 val);
 void vdp_begin_frame(VDP *v);
 void vdp_render_scanline(VDP *v, int line);
 void vdp_update_irq(Genesis *g);
+void vdp_set_p2_recolor(int active, int char_id, int is_probotector);
 
 #endif /* MYGAME_VDP_H */

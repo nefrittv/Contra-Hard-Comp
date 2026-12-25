@@ -1,6 +1,7 @@
 #include "ui_overlay.h"
 #include "savestate.h"
 #include "rom_loader.h"
+#include "retroachievements.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -17,7 +18,9 @@ static const char *s_tab_labels[TAB_COUNT] = {
     "GAMEPLAY",
     "VIDEO/AUDIO",
     "CONTROLS",
-    "NETPLAY"
+    "NETPLAY",
+    "ACHIEVE",
+    "FUN"
 };
 
 static const char *s_bind_short[KEY_BIND_COUNT] = {
@@ -171,6 +174,21 @@ enum NetItems {
     NI_LAN_DELAY, NI_LAN_DISC, NI_COUNT
 };
 
+enum RaItems {
+    RI_ENABLED = 0, RI_POPUPS,
+    RI_USERNAME, RI_PASSWORD, RI_LOGIN_LOGOUT,
+    RI_ACH_START,
+    RI_FIXED_COUNT = RI_ACH_START
+};
+
+#define RA_VISIBLE_ROWS 7
+
+enum FunItems {
+    FI_GUNSLINGER = 0,
+    FI_COLOURED_TWINS,
+    FI_COUNT
+};
+
 static int tab_item_count(int tab) {
     switch (tab) {
         case TAB_GAME:        return GI_COUNT;
@@ -178,6 +196,8 @@ static int tab_item_count(int tab) {
         case TAB_VIDEO_AUDIO: return VI_COUNT;
         case TAB_CONTROLS:    return CI_COUNT;
         case TAB_NETPLAY:     return NI_COUNT;
+        case TAB_RA:          return RI_FIXED_COUNT + ra_get_achievement_count();
+        case TAB_FUN:         return FI_COUNT;
         default:              return GI_COUNT;
     }
 }
@@ -203,8 +223,8 @@ enum LauncherItems {
 #define L_BTN_STEP 27
 
 /* Tab bar geometry */
-static const int s_tab_x[TAB_COUNT] = { 16, 138, 260, 386, 508 };
-static const int s_tab_w[TAB_COUNT] = { 118, 118, 122, 118, 116 };
+static const int s_tab_x[TAB_COUNT] = { 16, 84, 176, 284, 376, 460, 544 };
+static const int s_tab_w[TAB_COUNT] = { 64, 88, 104,  88,  80,  80,  80 };
 #define TAB_BAR_Y 28
 #define TAB_BAR_H 20
 
@@ -692,21 +712,41 @@ UIAction ui_handle_launcher_mouse(UIState *ui, int ux, int uy, int clicked) {
 
 /* ===== Text Entry & Rebinding ===== */
 void ui_handle_char(UIState *ui, AppConfig *cfg, char ch) {
-    if (!ui->menu_open || ui->tab != TAB_NETPLAY) return;
-    if (ui->editing_room) {
-        size_t len = strlen(cfg->room_code);
-        if (ch == '\b') {
-            if (len > 0) cfg->room_code[len - 1] = '\0';
-        } else if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-            if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
-            if (len < 8) { cfg->room_code[len] = ch; cfg->room_code[len + 1] = '\0'; }
+    if (!ui->menu_open) return;
+    if (ui->tab == TAB_NETPLAY) {
+        if (ui->editing_room) {
+            size_t len = strlen(cfg->room_code);
+            if (ch == '\b') {
+                if (len > 0) cfg->room_code[len - 1] = '\0';
+            } else if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+                if (len < 8) { cfg->room_code[len] = ch; cfg->room_code[len + 1] = '\0'; }
+            }
+        } else if (ui->editing_ip) {
+            size_t len = strlen(cfg->lan_ip);
+            if (ch == '\b') {
+                if (len > 0) cfg->lan_ip[len - 1] = '\0';
+            } else if ((ch >= '0' && ch <= '9') || ch == '.') {
+                if (len < 15) { cfg->lan_ip[len] = ch; cfg->lan_ip[len + 1] = '\0'; }
+            }
         }
-    } else if (ui->editing_ip) {
-        size_t len = strlen(cfg->lan_ip);
-        if (ch == '\b') {
-            if (len > 0) cfg->lan_ip[len - 1] = '\0';
-        } else if ((ch >= '0' && ch <= '9') || ch == '.') {
-            if (len < 15) { cfg->lan_ip[len] = ch; cfg->lan_ip[len + 1] = '\0'; }
+    } else if (ui->tab == TAB_RA) {
+        if (ui->editing_ra_user) {
+            size_t len = strlen(cfg->ra_user);
+            if (ch == '\b') {
+                if (len > 0) cfg->ra_user[len - 1] = '\0';
+            } else if (ch >= 33 && ch <= 126 && len < sizeof(cfg->ra_user) - 1) {
+                cfg->ra_user[len] = ch;
+                cfg->ra_user[len + 1] = '\0';
+            }
+        } else if (ui->editing_ra_pass) {
+            size_t len = strlen(ui->ra_pass_buf);
+            if (ch == '\b') {
+                if (len > 0) ui->ra_pass_buf[len - 1] = '\0';
+            } else if (ch >= 32 && ch <= 126 && len < sizeof(ui->ra_pass_buf) - 1) {
+                ui->ra_pass_buf[len] = ch;
+                ui->ra_pass_buf[len + 1] = '\0';
+            }
         }
     }
 }
@@ -730,6 +770,9 @@ static void switch_tab(UIState *ui, int new_tab) {
     ui->rebinding_idx = -1;
     ui->editing_ip = 0;
     ui->editing_room = 0;
+    ui->editing_ra_user = 0;
+    ui->editing_ra_pass = 0;
+    ui->ra_scroll = 0;
 }
 
 static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay *np, int dir) {
@@ -800,9 +843,20 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
             case CI_PLAYER:
                 ui->ctrl_player ^= 1;
                 return UI_ACT_NONE;
-            case CI_DEVICE:
-                ui->ctrl_device ^= 1;
-                return UI_ACT_NONE;
+            case CI_DEVICE: {
+                int *port = (ui->ctrl_player == 0) ? &cfg->gp_port_p1 : &cfg->gp_port_p2;
+                int step = (dir < 0) ? -1 : 1;
+                /* Cycle: 0=KEYBOARD, 1=PAD 1, 2=PAD 2, 3=GAMEPAD OFF */
+                int state = (ui->ctrl_device == 0) ? 0 : (*port == 0 ? 1 : (*port == 1 ? 2 : 3));
+                state = (state + 4 + step) % 4;
+                if (state == 0) {
+                    ui->ctrl_device = 0;
+                } else {
+                    ui->ctrl_device = 1;
+                    *port = (state == 1) ? 0 : ((state == 2) ? 1 : -1);
+                }
+                return UI_ACT_SAVE_CONFIG;
+            }
             case CI_PRESET:
                 if (ui->ctrl_device == 0) {
                     int *pr = (ui->ctrl_player == 0) ? &cfg->kb_preset_p1 : &cfg->kb_preset_p2;
@@ -849,6 +903,46 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
                 return UI_ACT_SAVE_CONFIG;
             case NI_LAN_DISC:      return (dir == 0) ? UI_ACT_LAN_DISCONNECT : UI_ACT_NONE;
         }
+    } else if (ui->tab == TAB_RA) {
+        RaStatus st;
+        ra_get_status(&st);
+        switch (ui->cursor) {
+            case RI_ENABLED:
+                cfg->ra_enabled ^= 1;
+                return UI_ACT_RA_TOGGLE;
+            case RI_POPUPS:
+                cfg->ra_popups ^= 1;
+                return UI_ACT_SAVE_CONFIG;
+            case RI_USERNAME:
+                if (dir == 0 && !st.logged_in) {
+                    ui->editing_ra_user = 1;
+                    ui->editing_ra_pass = 0;
+                }
+                return UI_ACT_NONE;
+            case RI_PASSWORD:
+                if (dir == 0 && !st.logged_in) {
+                    ui->editing_ra_pass = 1;
+                    ui->editing_ra_user = 0;
+                }
+                return UI_ACT_NONE;
+            case RI_LOGIN_LOGOUT:
+                if (dir == 0) return st.logged_in ? UI_ACT_RA_LOGOUT : UI_ACT_RA_LOGIN;
+                return UI_ACT_NONE;
+            default:
+                return UI_ACT_NONE;
+        }
+    } else if (ui->tab == TAB_FUN) {
+        switch (ui->cursor) {
+            case FI_GUNSLINGER:
+                cfg->gunslinger_mode ^= 1;
+                return UI_ACT_APPLY_FUN;
+            case FI_COLOURED_TWINS:
+                if (!cfg->same_char_2p) return UI_ACT_NONE;
+                cfg->coloured_twins ^= 1;
+                return UI_ACT_APPLY_FUN;
+            default:
+                return UI_ACT_NONE;
+        }
     }
     return UI_ACT_NONE;
 }
@@ -881,10 +975,12 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
         return UI_ACT_NONE;
     }
 
-    if (ui->editing_ip || ui->editing_room) {
+    if (ui->editing_ip || ui->editing_room || ui->editing_ra_user || ui->editing_ra_pass) {
         if (vk == VK_RETURN || vk == VK_ESCAPE) {
             ui->editing_ip = 0;
             ui->editing_room = 0;
+            ui->editing_ra_user = 0;
+            ui->editing_ra_pass = 0;
         }
         return UI_ACT_NONE;
     }
@@ -896,10 +992,24 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
     int count = tab_item_count(ui->tab);
     if (vk == VK_UP || vk == 'W') {
         ui->cursor = (ui->cursor + count - 1) % count;
+        if (ui->tab == TAB_RA && ui->cursor >= RI_ACH_START) {
+            int ai = ui->cursor - RI_ACH_START;
+            if (ai < ui->ra_scroll) ui->ra_scroll = ai;
+            if (ai >= ui->ra_scroll + RA_VISIBLE_ROWS) ui->ra_scroll = ai - RA_VISIBLE_ROWS + 1;
+        } else if (ui->tab == TAB_RA) {
+            ui->ra_scroll = 0;
+        }
         return UI_ACT_NONE;
     }
     if (vk == VK_DOWN || vk == 'S') {
         ui->cursor = (ui->cursor + 1) % count;
+        if (ui->tab == TAB_RA && ui->cursor >= RI_ACH_START) {
+            int ai = ui->cursor - RI_ACH_START;
+            if (ai < ui->ra_scroll) ui->ra_scroll = ai;
+            if (ai >= ui->ra_scroll + RA_VISIBLE_ROWS) ui->ra_scroll = ai - RA_VISIBLE_ROWS + 1;
+        } else if (ui->tab == TAB_RA) {
+            ui->ra_scroll = 0;
+        }
         return UI_ACT_NONE;
     }
     if (vk == VK_LEFT || vk == 'A')  return activate_current_item(ui, cfg, np, -1);
@@ -908,11 +1018,26 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
     return UI_ACT_NONE;
 }
 
+void ui_handle_mouse_wheel(UIState *ui, int delta) {
+    if (!ui || !ui->menu_open || ui->tab != TAB_RA) return;
+    int ach_n = ra_get_achievement_count();
+    int max_scroll = (ach_n > RA_VISIBLE_ROWS) ? (ach_n - RA_VISIBLE_ROWS) : 0;
+    if (max_scroll <= 0) {
+        ui->ra_scroll = 0;
+        return;
+    }
+    if (delta > 0) ui->ra_scroll -= 2;
+    else if (delta < 0) ui->ra_scroll += 2;
+    if (ui->ra_scroll < 0) ui->ra_scroll = 0;
+    if (ui->ra_scroll > max_scroll) ui->ra_scroll = max_scroll;
+}
+
 /* Full mouse navigation for tabs, rows, and direct clicks on the visual Sega controller */
 UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
                               int ux, int uy, int clicked, u32 now_ms) {
     (void)now_ms;
-    if (!ui->menu_open || ui->rebinding_idx >= 0 || ui->editing_ip || ui->editing_room) {
+    if (!ui->menu_open || ui->rebinding_idx >= 0 || ui->editing_ip || ui->editing_room ||
+        ui->editing_ra_user || ui->editing_ra_pass) {
         return UI_ACT_NONE;
     }
 
@@ -960,6 +1085,32 @@ UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
                     ui->rebinding_idx = b->kb_idx;
                 }
                 return UI_ACT_NONE;
+            }
+        }
+        return UI_ACT_NONE;
+    }
+
+    if (ui->tab == TAB_RA) {
+        if (ux >= 26 && ux < 536) {
+            for (int r = 0; r < RI_FIXED_COUNT; r++) {
+                int ry = 58 + r * 17;
+                if (uy >= ry && uy < ry + 16) {
+                    ui->cursor = r;
+                    if (clicked) return activate_current_item(ui, cfg, np, 0);
+                    return UI_ACT_NONE;
+                }
+            }
+        }
+        if (ux >= 26 && ux < 606) {
+            int ach_n = ra_get_achievement_count();
+            for (int v = 0; v < RA_VISIBLE_ROWS; v++) {
+                int ai = ui->ra_scroll + v;
+                if (ai >= ach_n) break;
+                int ry = 169 + v * 17;
+                if (uy >= ry && uy < ry + 16) {
+                    ui->cursor = RI_ACH_START + ai;
+                    return UI_ACT_NONE;
+                }
             }
         }
         return UI_ACT_NONE;
@@ -1115,8 +1266,8 @@ static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, co
             *l1 = "Choose Player 1 or Player 2 input mappings to customize.";
             *l2 = "Both players support independent keyboard & gamepad maps.";
         } else if (ui->cursor == CI_DEVICE) {
-            *l1 = "Switch between KEYBOARD and GAMEPAD binding mode.";
-            *l2 = "Click any button directly on the Sega pad to rebind it!";
+            *l1 = "Cycle KEYBOARD, GAMEPAD (PAD 1 / PAD 2), or GAMEPAD OFF.";
+            *l2 = "Tip: P1 can use Keyboard while P2 uses Pad 1, or 2 Pads!";
         } else if (ui->cursor == CI_PRESET) {
             *l1 = (ui->ctrl_device == 0)
                   ? "Switch keyboard preset: Classic (Arrows+ZXC) / Modern (WASD+JKL)."
@@ -1130,7 +1281,7 @@ static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, co
             *l1 = (bi >= 0 && bi < KEY_BIND_COUNT) ? s_bind_roles[bi] : "";
             *l2 = "Press Enter or click the highlighted button on the pad to rebind.";
         }
-    } else {
+    } else if (ui->tab == TAB_NETPLAY) {
         *tag = "ONLINE & LAN CO-OP";
         switch (ui->cursor) {
             case NI_ROOM_CODE:     *l1 = "Shared room code for internet co-op (no VPN needed)."; *l2 = "Enter to type, or Ctrl+V to paste from clipboard."; break;
@@ -1143,6 +1294,47 @@ static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, co
             case NI_LAN_DELAY:     *l1 = "Input delay buffer in frames (2-3 LAN, 5-8 Online)."; *l2 = "Higher delay reduces stutter on distant connections."; break;
             case NI_LAN_DISC:      *l1 = "Disconnect from active Online or LAN session."; *l2 = "Returns immediately to local single/2-player mode."; break;
             default: *l1 = ""; *l2 = ""; break;
+        }
+    } else if (ui->tab == TAB_RA) {
+        *tag = "RETROACHIEVEMENTS";
+        static char s_ra_desc1[160];
+        static char s_ra_desc2[160];
+        if (ui->cursor == RI_ENABLED) {
+            *l1 = "Enable or disable RetroAchievements tracking (Softcore mode).";
+            *l2 = "Supports US, JP, EU Probotector & recognized ROM hacks.";
+        } else if (ui->cursor == RI_POPUPS) {
+            *l1 = "Show armored unlock banners in the top-right during gameplay.";
+            *l2 = "Turn OFF if you prefer tracking unlocks only in this tab.";
+        } else if (ui->cursor == RI_USERNAME) {
+            *l1 = "Your retroachievements.org username (Enter to type, Ctrl+V paste).";
+            *l2 = "Stored in Contra Hard Comp.ini after signing in.";
+        } else if (ui->cursor == RI_PASSWORD) {
+            *l1 = "Your RA password (used once to obtain a session token).";
+            *l2 = "SECURITY: password is NEVER written to disk.";
+        } else if (ui->cursor == RI_LOGIN_LOGOUT) {
+            *l1 = "Sign in to retroachievements.org or sign out & clear token.";
+            *l2 = "Network requests run in background without frame drops.";
+        } else {
+            RaAchItem it;
+            if (ra_get_achievement(ui->cursor - RI_ACH_START, &it)) {
+                snprintf(s_ra_desc1, sizeof(s_ra_desc1), "%s (%u pts) - %s",
+                         it.title, it.points, it.unlocked ? "UNLOCKED" : "LOCKED");
+                snprintf(s_ra_desc2, sizeof(s_ra_desc2), "%s", it.desc);
+                *l1 = s_ra_desc1;
+                *l2 = s_ra_desc2;
+            } else {
+                *l1 = "Load a recognized ROM and sign in to view achievements.";
+                *l2 = "";
+            }
+        }
+    } else {
+        *tag = "FUN & EXPERIMENTAL MODES";
+        if (ui->cursor == FI_GUNSLINGER) {
+            *l1 = "[EXP] Shuffles all 16 weapons from all 4 characters per run.";
+            *l2 = "4 unique weapons in 1P (8 unique in 2P) - zero duplicates!";
+        } else {
+            *l1 = "Recolors Player 2 when both players pick the same character.";
+            *l2 = "Requires 2P SAME CHAR: ON in the GAMEPLAY tab to activate.";
         }
     }
 }
@@ -1265,8 +1457,14 @@ static void render_sega_pad(u32 *fb, const UIState *ui, const AppConfig *cfg, u3
 
     /* Device indicator badge below pad */
     char dev_hdr[48];
-    snprintf(dev_hdr, sizeof(dev_hdr), "P%d - %s", ui->ctrl_player + 1,
-             ui->ctrl_device == 0 ? "KEYBOARD" : "GAMEPAD");
+    if (ui->ctrl_device == 0) {
+        snprintf(dev_hdr, sizeof(dev_hdr), "P%d - KEYBOARD", ui->ctrl_player + 1);
+    } else {
+        int port = (ui->ctrl_player == 0) ? cfg->gp_port_p1 : cfg->gp_port_p2;
+        if (port == 0)      snprintf(dev_hdr, sizeof(dev_hdr), "P%d - GAMEPAD 1", ui->ctrl_player + 1);
+        else if (port == 1) snprintf(dev_hdr, sizeof(dev_hdr), "P%d - GAMEPAD 2", ui->ctrl_player + 1);
+        else                snprintf(dev_hdr, sizeof(dev_hdr), "P%d - GAMEPAD OFF", ui->ctrl_player + 1);
+    }
     draw_text_centered(fb, 330, 191, 282, dev_hdr, 0xFFFFC040u);
 
     /* Armored Action Callout Card below the pad */
@@ -1320,7 +1518,12 @@ static void render_controls_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
     snprintf(top_lbl[0], 32, "PLAYER");
     snprintf(top_val[0], 32, "< P%d >", ui->ctrl_player + 1);
     snprintf(top_lbl[1], 32, "DEVICE");
-    snprintf(top_val[1], 32, "< %s >", ui->ctrl_device == 0 ? "KEYBOARD" : "GAMEPAD");
+    if (ui->ctrl_device == 0) {
+        snprintf(top_val[1], 32, "< KEYBOARD >");
+    } else {
+        int port = (ui->ctrl_player == 0) ? cfg->gp_port_p1 : cfg->gp_port_p2;
+        snprintf(top_val[1], 32, "< %s >", port == 0 ? "PAD 1" : (port == 1 ? "PAD 2" : "PAD OFF"));
+    }
     snprintf(top_lbl[2], 32, "PRESET");
     snprintf(top_val[2], 32, "< %s >", preset_str);
 
@@ -1414,14 +1617,23 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
         snprintf(lbl[VI_GUNFIRE_SFX], 40, "GUNFIRE SFX");      snprintf(val[VI_GUNFIRE_SFX], 48, "< %s >", cfg->uninterrupted_gunfire ? "UNINTERRUPTED" : "ORIGINAL");
         snprintf(lbl[VI_VOLUME],      40, "MASTER VOLUME");    snprintf(val[VI_VOLUME],      48, "%d%%", cfg->volume);
         snprintf(lbl[VI_HUD],         40, "TOP FPS HUD");      snprintf(val[VI_HUD],         48, "< %s >", cfg->show_hud ? "ON" : "OFF");
+    } else if (ui->tab == TAB_FUN) {
+        snprintf(lbl[FI_GUNSLINGER],     40, "GUNSLINGER [EXP]");
+        snprintf(val[FI_GUNSLINGER],     48, "< %s >", cfg->gunslinger_mode ? "ON (RANDOM 16)" : "OFF");
+        snprintf(lbl[FI_COLOURED_TWINS], 40, "COLOURED TWINS");
+        if (!cfg->same_char_2p) {
+            snprintf(val[FI_COLOURED_TWINS], 48, "LOCKED (NEED 2P SAME CHAR)");
+        } else {
+            snprintf(val[FI_COLOURED_TWINS], 48, "< %s >", cfg->coloured_twins ? "ON" : "OFF");
+        }
     } else {
         snprintf(lbl[NI_ROOM_CODE],     40, "ROOM CODE");      snprintf(val[NI_ROOM_CODE],     48, ui->editing_room ? "[%s_]" : "[%s]", cfg->room_code);
-        snprintf(lbl[NI_ONLINE_CREATE], 40, "CREATE ONLINE");  snprintf(val[NI_ONLINE_CREATE], 48, "HOST P1");
-        snprintf(lbl[NI_ONLINE_JOIN],   40, "JOIN ONLINE");    snprintf(val[NI_ONLINE_JOIN],   48, "JOIN P2");
-        snprintf(lbl[NI_LAN_HOST],      40, "HOST LAN GAME");  snprintf(val[NI_LAN_HOST],      48, "UDP %u", cfg->lan_port);
-        snprintf(lbl[NI_LAN_SCAN],      40, "SCAN LAN HOSTS"); snprintf(val[NI_LAN_SCAN],      48, np->discovered_ip[0] ? np->discovered_ip : "SEARCH");
+        snprintf(lbl[NI_ONLINE_CREATE], 40, "CREATE ONLINE");  snprintf(val[NI_ONLINE_CREATE], 48, ui->true_1p_mode ? "LOCKED (1P)" : "HOST P1");
+        snprintf(lbl[NI_ONLINE_JOIN],   40, "JOIN ONLINE");    snprintf(val[NI_ONLINE_JOIN],   48, ui->true_1p_mode ? "LOCKED (1P)" : "JOIN P2");
+        snprintf(lbl[NI_LAN_HOST],      40, "HOST LAN GAME");  snprintf(val[NI_LAN_HOST],      48, ui->true_1p_mode ? "LOCKED (1P)" : "UDP %u", cfg->lan_port);
+        snprintf(lbl[NI_LAN_SCAN],      40, "SCAN LAN HOSTS"); snprintf(val[NI_LAN_SCAN],      48, ui->true_1p_mode ? "LOCKED (1P)" : (np->discovered_ip[0] ? np->discovered_ip : "SEARCH"));
         snprintf(lbl[NI_LAN_IP],        40, "LAN HOST IP");    snprintf(val[NI_LAN_IP],        48, ui->editing_ip ? "[%s_]" : "%s", cfg->lan_ip);
-        snprintf(lbl[NI_LAN_JOIN],      40, "JOIN LAN GAME");  snprintf(val[NI_LAN_JOIN],      48, "CONNECT");
+        snprintf(lbl[NI_LAN_JOIN],      40, "JOIN LAN GAME");  snprintf(val[NI_LAN_JOIN],      48, ui->true_1p_mode ? "LOCKED (1P)" : "CONNECT");
         snprintf(lbl[NI_LAN_DELAY],     40, "INPUT DELAY");    snprintf(val[NI_LAN_DELAY],     48, "< %d FRAMES >", cfg->lan_delay);
         snprintf(lbl[NI_LAN_DISC],      40, "DISCONNECT");     snprintf(val[NI_LAN_DISC],      48, np->role == NET_OFF ? "LOCAL" : "STOP");
     }
@@ -1453,19 +1665,191 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
             }
             draw_text_right(fb, 598, ty, val[i], sel ? 0xFFFFD048u : 0xFFC8D4E4u);
         } else {
-            draw_text_right(fb, 598, ty, val[i], sel ? 0xFFFFD048u : 0xFFC0CEDEu);
+            int locked = (ui->tab == TAB_FUN && i == FI_COLOURED_TWINS && !cfg->same_char_2p);
+            draw_text_right(fb, 598, ty, val[i],
+                            locked ? 0xFF6C7D94u : (sel ? 0xFFFFD048u : 0xFFC0CEDEu));
         }
     }
 
     /* Live Netplay status line inside bottom of NETPLAY tab */
     if (ui->tab == TAB_NETPLAY) {
         fill_rect(fb, 26, 266, 588, 20, 0xFF101620u);
-        draw_border(fb, 26, 266, 588, 20, np->state == NET_STATE_CONNECTED ? 0xFF30D080u : 0xFF4A5A70u);
+        draw_border(fb, 26, 266, 588, 20, ui->true_1p_mode ? 0xFFE83024u : (np->state == NET_STATE_CONNECTED ? 0xFF30D080u : 0xFF4A5A70u));
         char net_line[128];
-        snprintf(net_line, sizeof(net_line), "STATUS: %.58s", np->status_msg);
+        if (ui->true_1p_mode) {
+            snprintf(net_line, sizeof(net_line), "TRUE 1P MODE - RESET & PICK 2P FOR NETPLAY");
+        } else {
+            snprintf(net_line, sizeof(net_line), "STATUS: %.58s", np->status_msg);
+        }
         draw_text_clipped(fb, 34, 272, 606, net_line,
-                          np->state == NET_STATE_CONNECTED ? 0xFF60FF9Cu : 0xFFFFC040u);
+                          ui->true_1p_mode ? 0xFFFF7858u : (np->state == NET_STATE_CONNECTED ? 0xFF60FF9Cu : 0xFFFFC040u));
     }
+}
+
+static void render_ra_tab(u32 *fb, const UIState *ui, const AppConfig *cfg) {
+    RaStatus st;
+    ra_get_status(&st);
+
+    draw_bevel_panel(fb, 20, 54, 600, 238, 0xFF0E131Cu, 0xFF4A5A70u, 0xFF070A0Fu, 1);
+
+    char masked_pass[68];
+    size_t plen = strlen(ui->ra_pass_buf);
+    if (plen > 32) plen = 32;
+    memset(masked_pass, '*', plen);
+    masked_pass[plen] = '\0';
+
+    char lbl[RI_FIXED_COUNT][28];
+    char val[RI_FIXED_COUNT][72];
+    snprintf(lbl[RI_ENABLED],  28, "RETROACHIEVEMENTS");
+    snprintf(val[RI_ENABLED],  72, "< %s >", cfg->ra_enabled ? "ON (SOFTCORE)" : "OFF");
+    snprintf(lbl[RI_POPUPS],   28, "POPUP ALERTS");
+    snprintf(val[RI_POPUPS],   72, "< %s >", cfg->ra_popups ? "ON" : "OFF");
+    snprintf(lbl[RI_USERNAME], 28, "USERNAME");
+    snprintf(val[RI_USERNAME], 72, ui->editing_ra_user ? "[%s_]" : "[%s]",
+             cfg->ra_user[0] ? cfg->ra_user : (ui->editing_ra_user ? "" : "ENTER NAME"));
+    snprintf(lbl[RI_PASSWORD], 28, "PASSWORD");
+    snprintf(val[RI_PASSWORD], 72, ui->editing_ra_pass ? "[%s_]" : (st.logged_in ? "[TOKEN SAVED]" : "[%s]"),
+             st.logged_in ? "" : (plen ? masked_pass : (ui->editing_ra_pass ? "" : "ENTER PASS")));
+    snprintf(lbl[RI_LOGIN_LOGOUT], 28, st.logged_in ? "SESSION" : "SIGN IN");
+    snprintf(val[RI_LOGIN_LOGOUT], 72, st.logged_in ? "LOGOUT" : (st.logging_in ? "CONNECTING..." : "LOGIN TO RA"));
+
+    for (int r = 0; r < RI_FIXED_COUNT; r++) {
+        int ry = 58 + r * 17;
+        int sel = (ui->cursor == r);
+        if (sel) {
+            fill_rect(fb, 26, ry, 510, 15, 0xFF282026u);
+            fill_rect(fb, 26, ry, 3, 15, 0xFFE83024u);
+            fill_rect(fb, 29, ry, 1, 15, 0xFFFFB830u);
+        }
+        draw_text(fb, 38, ry + 4, lbl[r], sel ? 0xFFFFFFFFu : 0xFFBCCADCu);
+        draw_text_right(fb, 530, ry + 4, val[r], sel ? 0xFFFFD048u : 0xFFC0CEDEu);
+    }
+
+    /* Right-hand Armored User Avatar Profile Card */
+    {
+        draw_bevel_panel(fb, 544, 58, 70, 84, 0xFF101620u,
+                         st.logged_in ? 0xFFFFC040u : 0xFF4A5A70u, 0xFF070A0Fu, 0);
+        fill_rect(fb, 553, 62, 52, 52, 0xFF07090Du);
+        draw_border(fb, 553, 62, 52, 52, st.logged_in ? 0xFFFFC040u : 0xFF4A5A70u);
+        static u32 avatar_buf[RA_AVATAR_SIZE * RA_AVATAR_SIZE];
+        if (ra_get_user_avatar(avatar_buf, RA_AVATAR_SIZE)) {
+            for (int ay = 0; ay < RA_AVATAR_SIZE; ay++) {
+                u32 *dst = fb + (64 + ay) * UI_TEX_W + 555;
+                const u32 *src = avatar_buf + ay * RA_AVATAR_SIZE;
+                memcpy(dst, src, RA_AVATAR_SIZE * sizeof(u32));
+            }
+        } else {
+            draw_text_centered(fb, 555, 84, 48, "RA", st.logged_in ? 0xFFFFC040u : 0xFF5D6E84u);
+        }
+        draw_text_centered(fb, 546, 118, 66, st.logged_in ? "ONLINE" : "GUEST",
+                           st.logged_in ? 0xFF60FF9Cu : 0xFF8AA0B8u);
+        if (st.logged_in) {
+            char sc[20];
+            snprintf(sc, sizeof(sc), "%uPT", st.user_score);
+            draw_text_centered(fb, 546, 130, 66, sc, 0xFFFFD048u);
+        } else {
+            draw_text_centered(fb, 546, 130, 66, "SOFTCORE", 0xFF6C7D94u);
+        }
+    }
+
+    /* Live RA status strip */
+    fill_rect(fb, 26, 145, 588, 19, 0xFF101620u);
+    draw_border(fb, 26, 145, 588, 19, st.logged_in ? (st.game_loaded ? 0xFF30D080u : 0xFFFFB830u) : 0xFF4A5A70u);
+    char sline[128];
+    if (st.game_loaded) {
+        snprintf(sline, sizeof(sline), "RA: %.26s | %d/%d (%d/%d PTS) | SOFTCORE",
+                 st.game_title, st.unlocked_count, st.total_count,
+                 st.unlocked_points, st.total_points);
+    } else {
+        snprintf(sline, sizeof(sline), "STATUS: %.60s", st.status_msg);
+    }
+    draw_text_clipped(fb, 34, 151, 606, sline,
+                      st.game_loaded ? 0xFF60FF9Cu : 0xFFFFC040u);
+
+    /* Scrollable achievements list */
+    int ach_n = ra_get_achievement_count();
+    if (ach_n == 0) {
+        draw_text_centered(fb, 26, 218, 588,
+                           st.logged_in ? "NO ACHIEVEMENTS LOADED FOR THIS ROM"
+                                        : "SIGN IN ABOVE TO VIEW & TRACK ACHIEVEMENTS",
+                           0xFF7D8FA6u);
+        return;
+    }
+
+    int ach_list_w = (ach_n > RA_VISIBLE_ROWS) ? 578 : 588;
+    int ach_pts_x  = (ach_n > RA_VISIBLE_ROWS) ? 596 : 602;
+    for (int v = 0; v < RA_VISIBLE_ROWS; v++) {
+        int ai = ui->ra_scroll + v;
+        if (ai >= ach_n) break;
+        RaAchItem it;
+        if (!ra_get_achievement(ai, &it)) continue;
+        int ry = 169 + v * 17;
+        int sel = (ui->cursor == RI_ACH_START + ai);
+        if (sel) {
+            fill_rect(fb, 26, ry, ach_list_w, 15, 0xFF282026u);
+            fill_rect(fb, 26, ry, 3, 15, 0xFFE83024u);
+            fill_rect(fb, 29, ry, 1, 15, 0xFFFFB830u);
+        }
+        const char *badge = it.unlocked ? "[OK]" : "[  ]";
+        u32 bcol = it.unlocked ? 0xFFFFD048u : 0xFF6C7D94u;
+        draw_text(fb, 34, ry + 4, badge, bcol);
+        draw_text_clipped(fb, 72, ry + 4, ach_pts_x - 62, it.title,
+                          sel ? 0xFFFFFFFFu : (it.unlocked ? 0xFFFFE89Cu : 0xFFBCCADCu));
+        char pts[20];
+        snprintf(pts, sizeof(pts), "%u PTS", it.points);
+        draw_text_right(fb, ach_pts_x, ry + 4, pts, it.unlocked ? 0xFFFFC040u : 0xFF8AA0B8u);
+    }
+
+    /* Vertical armored scrollbar when achievements exceed visible rows */
+    if (ach_n > RA_VISIBLE_ROWS) {
+        int sb_x = 609, sb_y = 169, sb_w = 5, sb_h = 117;
+        fill_rect(fb, sb_x, sb_y, sb_w, sb_h, 0xFF0A0D12u);
+        draw_border(fb, sb_x, sb_y, sb_w, sb_h, 0xFF3E4C60u);
+        int max_scroll = ach_n - RA_VISIBLE_ROWS;
+        int thumb_h = (sb_h - 2) * RA_VISIBLE_ROWS / ach_n;
+        if (thumb_h < 14) thumb_h = 14;
+        int thumb_range = (sb_h - 2) - thumb_h;
+        int thumb_y = sb_y + 1 + (max_scroll > 0 ? (thumb_range * ui->ra_scroll / max_scroll) : 0);
+        fill_rect(fb, sb_x + 1, thumb_y, sb_w - 2, thumb_h, 0xFFFFB830u);
+    }
+}
+
+static void render_ra_popup(u32 *fb, const RaPopup *pop) {
+    /* Slide in during first 10%, hold, slide out during last 10% */
+    int w = 340, h = 48;
+    int x = UI_TEX_W - w - 10;
+    int y = 16;
+    if (pop->progress_0_1000 < 100) {
+        y = -h + ((h + 16) * pop->progress_0_1000) / 100;
+    } else if (pop->progress_0_1000 > 900) {
+        int t = pop->progress_0_1000 - 900;
+        y = 16 - ((h + 24) * t) / 100;
+    }
+
+    draw_bevel_panel(fb, x, y, w, h, 0xF4121720u,
+                     0xFFFFC040u, 0xFF06080Du, 0);
+    /* Left crimson + gold accent stripe */
+    fill_rect(fb, x + 1, y + 1, 4, h - 2, 0xFFD82820u);
+    fill_rect(fb, x + 5, y + 1, 1, h - 2, 0xFFFFD048u);
+
+    /* Minimal armored medal emblem (24x24) */
+    int mx = x + 13, my = y + 12;
+    fill_rect(fb, mx, my, 24, 24, 0xFF0A0D12u);
+    draw_border(fb, mx, my, 24, 24, 0xFFFFC040u);
+    fill_rect(fb, mx + 6, my + 4, 12, 9, 0xFFFFB830u);
+    fill_rect(fb, mx + 8, my + 6, 8, 5, 0xFFFFE878u);
+    fill_rect(fb, mx + 10, my + 13, 4, 4, 0xFFD87818u);
+    fill_rect(fb, mx + 6, my + 17, 12, 3, 0xFFD82820u);
+
+    const char *hdr = (pop->points > 0) ? "ACHIEVEMENT UNLOCKED" : "RETROACHIEVEMENTS";
+    draw_text_clipped(fb, x + 44, y + 6, x + w - 62, hdr, 0xFFFFC040u);
+    if (pop->points > 0) {
+        char pts[20];
+        snprintf(pts, sizeof(pts), "+%u", pop->points);
+        draw_text_right(fb, x + w - 8, y + 6, pts, 0xFFFFE878u);
+    }
+    draw_text_clipped(fb, x + 44, y + 20, x + w - 8, pop->title, 0xFFFFFFFFu);
+    draw_text_clipped(fb, x + 44, y + 33, x + w - 8, pop->desc, 0xFFA4B4C8u);
 }
 
 static void render_launcher_backdrop(u32 *fb, u32 now_ms) {
@@ -1495,10 +1879,12 @@ static void render_launcher_backdrop(u32 *fb, u32 now_ms) {
 
 int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
               int rom_loaded, const char *rom_title, double measured_fps, u32 now_ms) {
+    RaPopup ra_pop;
+    int ra_pop_active = (cfg->ra_popups && ra_get_active_popup(&ra_pop, now_ms));
     int toast_active = (ui->toast[0] != '\0' && now_ms < ui->toast_until_ms);
     int show_hud = (cfg->show_hud && !ui->menu_open && rom_loaded);
 
-    if (!ui->menu_open && !toast_active && !show_hud && rom_loaded) return 0;
+    if (!ui->menu_open && !toast_active && !show_hud && !ra_pop_active && rom_loaded) return 0;
 
     memset(ui->pixels, 0, sizeof(ui->pixels));
     u32 *fb = ui->pixels;
@@ -1567,7 +1953,11 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
         draw_text_centered(fb, 0, 346, UI_TEX_W,
                            "Click Slot or Drag & Drop ROM   ESC: Settings   Alt+Enter: Fullscreen",
                            0xFF9AB0C8u);
-        if (toast_active) {
+        if (ra_pop_active) {
+        render_ra_popup(fb, &ra_pop);
+    }
+
+    if (toast_active) {
             draw_bevel_panel(fb, 110, 314, 420, 22, 0xF0181C26u, 0xFFFFB830u, 0xFF07090Du, 0);
             draw_text_centered(fb, 110, 321, 420, ui->toast, 0xFFFFE878u);
         }
@@ -1625,6 +2015,8 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
         /* Active Tab Content */
         if (ui->tab == TAB_CONTROLS) {
             render_controls_tab(fb, ui, cfg, now_ms);
+        } else if (ui->tab == TAB_RA) {
+            render_ra_tab(fb, ui, cfg);
         } else {
             render_standard_tab(fb, ui, cfg, np, rom_loaded);
         }
@@ -1640,6 +2032,10 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
         draw_text_centered(fb, 0, 346, UI_TEX_W,
                            "Q/E/TAB: Tab   Arrows: Move   Enter/Click: Select   ESC: Close",
                            0xFF9AB0C8u);
+    }
+
+    if (ra_pop_active) {
+        render_ra_popup(fb, &ra_pop);
     }
 
     if (toast_active) {

@@ -23,6 +23,14 @@ typedef struct RomPatches {
     u32 same_char_right_addr;   /* 2P char select RIGHT duplicate check (JP: 0x0091D2) */
     u32 same_char_join_addr;    /* 2P join/spawn duplicate check (JP: 0x00D01C) */
     u32 lives_load_addr;        /* Starting lives load: move.w $FA52.w, d6 (JP: 0x00CC78) */
+    u32 title_1p_start_addr;    /* Title 1P/2P selection writer: move.b #1,$A081.w; rts; move.b #2,$A081.w; rts */
+    u32 title_2p_start_addr;    /* Title 2P selection writer: move.b #3,$A081.w; rts */
+    u32 weapon_dispatch_addr;   /* Player weapon fire dispatcher (JP: 0x011F24) */
+    u32 weapon_rate_addrs[4];   /* Per-character weapon fire-rate/SFX helpers (JP: 0x011F9C..0x012658) */
+    u32 hud_p2_check_addr;      /* P2 HUD "PRESS START" / slot renderer entry (JP: 0x01F28C) */
+    u32 char_hud_gfx_addr;      /* Uncompressed 4-character portrait+weapon icon 4bpp sheet (0x00124000) */
+    u32 weapon_slot_cmp_addrs[4]; /* cmpi.b #3/#4, 0x0E(An) tethered/charge weapon slot checks */
+    u32 pivot_setup_addr;       /* Player pose pivot/radius loader: 135A 0044 135A 0045 135A 007E */
 } RomPatches;
 
 /* Runtime-extracted 4bpp UI assets from the user's loaded ROM (zero copyrighted bytes in .exe) */
@@ -37,6 +45,7 @@ extern u32         g_rom_size;
 extern u32         g_rom_crc32;
 extern int         g_rom_recomp_match;   /* 1 if loaded ROM matches the static recomp LUT */
 extern int         g_rom_ips_applied;    /* 1 if a sibling .ips patch was applied in memory */
+extern int         g_rom_is_probotector; /* 1 if loaded ROM is European/World Probotector (robot cast) */
 extern u8          g_rom_region_byte;    /* Auto-detected Mega Drive version register (0xA0/0x20/0xE0) */
 extern char        g_rom_loaded_path[512];
 extern char        g_rom_title_info[128];

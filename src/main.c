@@ -17,6 +17,7 @@
 #include "audio_win32.h"
 #include "render_d3d11.h"
 #include "ui_overlay.h"
+#include "retroachievements.h"
 
 /* Dynamic XInput loader so Contra Hard Comp.exe runs on any Windows 10/11 PC */
 typedef DWORD (WINAPI *PFN_XInputGetState)(DWORD, XINPUT_STATE *);
@@ -75,6 +76,14 @@ static void config_defaults(AppConfig *c) {
     snprintf(c->lan_ip, sizeof(c->lan_ip), "127.0.0.1");
     c->lan_port = NETPLAY_DEFAULT_PORT;
     c->gamepad_layout = GP_LAYOUT_CLASSIC_GENESIS;
+    c->gp_port_p1 = 0; /* PAD 1 */
+    c->gp_port_p2 = 1; /* PAD 2 */
+    c->ra_enabled = 1;
+    c->ra_popups = 1;
+    c->gunslinger_mode = 0;
+    c->coloured_twins = 0;
+    c->ra_user[0] = '\0';
+    c->ra_token[0] = '\0';
     ui_set_default_keys(c);
 }
 
@@ -121,6 +130,14 @@ static void config_load(AppConfig *c) {
         else if (strcmp(k, "lan_ip") == 0)      snprintf(c->lan_ip, sizeof(c->lan_ip), "%s", v);
         else if (strcmp(k, "lan_port") == 0)    c->lan_port = (u16)atoi(v);
         else if (strcmp(k, "gp_layout") == 0)   c->gamepad_layout = (GamepadLayout)(atoi(v) & 1);
+        else if (strcmp(k, "gp_port_p1") == 0)  c->gp_port_p1 = atoi(v);
+        else if (strcmp(k, "gp_port_p2") == 0)  c->gp_port_p2 = atoi(v);
+        else if (strcmp(k, "ra_enabled") == 0)  c->ra_enabled = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "ra_popups") == 0)   c->ra_popups = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "gunslinger") == 0)  c->gunslinger_mode = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "coloured_twins") == 0) c->coloured_twins = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "ra_user") == 0)     snprintf(c->ra_user, sizeof(c->ra_user), "%s", v);
+        else if (strcmp(k, "ra_token") == 0)    snprintf(c->ra_token, sizeof(c->ra_token), "%s", v);
         else if (strncmp(k, "p1_key_", 7) == 0) {
             int idx = atoi(k + 7);
             if (idx >= 0 && idx < KEY_BIND_COUNT) c->keys_p1[idx] = atoi(v);
@@ -140,6 +157,8 @@ static void config_load(AppConfig *c) {
     if (c->starting_lives < 3 || c->starting_lives > 5) c->starting_lives = 3;
     if (c->kb_preset_p1 < 0 || c->kb_preset_p1 > 2) c->kb_preset_p1 = 0;
     if (c->kb_preset_p2 < 0 || c->kb_preset_p2 > 2) c->kb_preset_p2 = 0;
+    if (c->gp_port_p1 < -1 || c->gp_port_p1 > 1) c->gp_port_p1 = 0;
+    if (c->gp_port_p2 < -1 || c->gp_port_p2 > 1) c->gp_port_p2 = 1;
     if (c->lan_delay < 1 || c->lan_delay > 12) c->lan_delay = 5;
     if (c->save_slot < 0 || c->save_slot >= SAVESTATE_MAX_SLOTS) c->save_slot = 0;
 }
@@ -171,6 +190,14 @@ static void config_save(const AppConfig *c) {
     fprintf(f, "lan_ip=%s\n", c->lan_ip);
     fprintf(f, "lan_port=%u\n", c->lan_port);
     fprintf(f, "gp_layout=%d\n", (int)c->gamepad_layout);
+    fprintf(f, "gp_port_p1=%d\n", c->gp_port_p1);
+    fprintf(f, "gp_port_p2=%d\n", c->gp_port_p2);
+    fprintf(f, "ra_enabled=%d\n", c->ra_enabled);
+    fprintf(f, "ra_popups=%d\n", c->ra_popups);
+    fprintf(f, "gunslinger=%d\n", c->gunslinger_mode);
+    fprintf(f, "coloured_twins=%d\n", c->coloured_twins);
+    if (c->ra_user[0]) fprintf(f, "ra_user=%s\n", c->ra_user);
+    if (c->ra_token[0]) fprintf(f, "ra_token=%s\n", c->ra_token);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p1_key_%d=%d\n", i, c->keys_p1[i]);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p2_key_%d=%d\n", i, c->keys_p2[i]);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p1_gp_%d=%d\n", i, c->gp_binds_p1[i]);
@@ -286,6 +313,8 @@ static void boot_loaded_rom(u32 now_ms) {
     g_gen.uninterrupted_gunfire = (u8)g_cfg.uninterrupted_gunfire;
     genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
                                 g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
+    genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
+    ra_on_rom_loaded(g_rom_loaded_path, g_rom_data, g_rom_size, g_rom_region_byte);
 
     g_ui.menu_open = 0;
     g_ui.tab = TAB_GAME;
@@ -331,6 +360,7 @@ static void eject_rom_now(u32 now_ms) {
         netplay_disconnect(&g_net);
     }
     rom_eject();
+    ra_on_rom_ejected();
     memset(g_gen.vdp.framebuffer, 0, sizeof(g_gen.vdp.framebuffer));
     g_gen.vdp.fb_width = 320;
     g_gen.vdp.fb_height = 224;
@@ -380,6 +410,11 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
         case UI_ACT_APPLY_GAMEPLAY:
             genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
                                         g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
+            genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
+            config_save(&g_cfg);
+            break;
+        case UI_ACT_APPLY_FUN:
+            genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
             config_save(&g_cfg);
             break;
         case UI_ACT_SAVE_CONFIG:
@@ -429,6 +464,7 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             break;
         case UI_ACT_ONLINE_CREATE:
             if (!rom_is_loaded()) { ui_toast(&g_ui, now_ms, "INSERT A ROM CARTRIDGE FIRST!"); break; }
+            if (g_gen.true_1p_mode) { ui_toast(&g_ui, now_ms, "NETPLAY LOCKED IN 1-PLAYER MODE"); break; }
             g_net.input_delay = (u8)g_cfg.lan_delay;
             if (netplay_online_create_room(&g_net, g_cfg.room_code)) {
                 snprintf(g_cfg.room_code, sizeof(g_cfg.room_code), "%s", g_net.room_code);
@@ -442,6 +478,7 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             break;
         case UI_ACT_ONLINE_JOIN:
             if (!rom_is_loaded()) { ui_toast(&g_ui, now_ms, "INSERT A ROM CARTRIDGE FIRST!"); break; }
+            if (g_gen.true_1p_mode) { ui_toast(&g_ui, now_ms, "NETPLAY LOCKED IN 1-PLAYER MODE"); break; }
             g_net.input_delay = (u8)g_cfg.lan_delay;
             if (netplay_online_join_room(&g_net, g_cfg.room_code)) {
                 snprintf(msg, sizeof(msg), "JOINING ONLINE ROOM %s...", g_cfg.room_code);
@@ -453,6 +490,7 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             break;
         case UI_ACT_LAN_HOST:
             if (!rom_is_loaded()) { ui_toast(&g_ui, now_ms, "INSERT A ROM CARTRIDGE FIRST!"); break; }
+            if (g_gen.true_1p_mode) { ui_toast(&g_ui, now_ms, "NETPLAY LOCKED IN 1-PLAYER MODE"); break; }
             g_net.input_delay = (u8)g_cfg.lan_delay;
             if (netplay_start_host(&g_net, g_cfg.lan_port)) {
                 ui_toast(&g_ui, now_ms, "LAN HOST STARTED (PLAYER 1)");
@@ -461,11 +499,13 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             }
             break;
         case UI_ACT_LAN_SCAN:
+            if (g_gen.true_1p_mode) { ui_toast(&g_ui, now_ms, "NETPLAY LOCKED IN 1-PLAYER MODE"); break; }
             netplay_send_discovery(&g_net);
             ui_toast(&g_ui, now_ms, "SCANNING LAN FOR HOSTS...");
             break;
         case UI_ACT_LAN_JOIN:
             if (!rom_is_loaded()) { ui_toast(&g_ui, now_ms, "INSERT A ROM CARTRIDGE FIRST!"); break; }
+            if (g_gen.true_1p_mode) { ui_toast(&g_ui, now_ms, "NETPLAY LOCKED IN 1-PLAYER MODE"); break; }
             g_net.input_delay = (u8)g_cfg.lan_delay;
             if (netplay_connect_client(&g_net, g_cfg.lan_ip, g_cfg.lan_port)) {
                 snprintf(msg, sizeof(msg), "JOINING LAN %s:%u...", g_cfg.lan_ip, g_cfg.lan_port);
@@ -478,9 +518,30 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             netplay_disconnect(&g_net);
             ui_toast(&g_ui, now_ms, "NETWORK DISCONNECTED");
             break;
+        case UI_ACT_RA_TOGGLE:
+            ra_set_enabled(g_cfg.ra_enabled);
+            if (g_cfg.ra_enabled && g_cfg.ra_user[0] && g_cfg.ra_token[0]) {
+                ra_login_token(g_cfg.ra_user, g_cfg.ra_token);
+            }
+            config_save(&g_cfg);
+            ui_toast(&g_ui, now_ms, g_cfg.ra_enabled ? "RETROACHIEVEMENTS: ON" : "RETROACHIEVEMENTS: OFF");
+            break;
+        case UI_ACT_RA_LOGIN:
+            g_cfg.ra_enabled = 1;
+            ra_login_password(g_cfg.ra_user, g_ui.ra_pass_buf);
+            memset(g_ui.ra_pass_buf, 0, sizeof(g_ui.ra_pass_buf));
+            config_save(&g_cfg);
+            break;
+        case UI_ACT_RA_LOGOUT:
+            ra_logout();
+            g_cfg.ra_token[0] = '\0';
+            config_save(&g_cfg);
+            ui_toast(&g_ui, now_ms, "SIGNED OUT OF RETROACHIEVEMENTS");
+            break;
         case UI_ACT_RESET_GAME:
             if (!rom_is_loaded()) { ui_toast(&g_ui, now_ms, "INSERT A ROM CARTRIDGE FIRST!"); break; }
             genesis_reset(&g_gen);
+            ra_on_reset();
             if (g_net.role == NET_HOST && g_net.state == NET_STATE_CONNECTED) {
                 netplay_trigger_resync(&g_net, &g_gen);
             }
@@ -538,10 +599,12 @@ static int first_pressed_xinput_btn(WORD pressed, int lt_edge, int rt_edge) {
 }
 
 /* Poll XInput OR generic USB / DirectInput (WinMM joyGetPosEx) gamepad using custom mappings! */
-static u16 poll_gamepad(DWORD idx) {
+static u16 poll_gamepad(int player, int port) {
+    if (port < 0 || port > 1) return 0;
+    DWORD idx = (DWORD)port;
     u16 b = 0;
     int got_xinput = 0;
-    const int *gp_map = (idx == 0) ? g_cfg.gp_binds_p1 : g_cfg.gp_binds_p2;
+    const int *gp_map = (player == 0) ? g_cfg.gp_binds_p1 : g_cfg.gp_binds_p2;
 
     if (s_xinput_get_state) {
         XINPUT_STATE st;
@@ -596,6 +659,34 @@ static u16 poll_gamepad(DWORD idx) {
 /* Allow opening, navigating, and rebinding the tabbed menu directly from an Xbox/XInput gamepad */
 static void poll_gamepad_menu(u32 now_ms) {
     if (!s_xinput_get_state) return;
+
+    /* Interactive gamepad button capture on the selected player's assigned gamepad port! */
+    if (g_ui.menu_open && g_ui.tab == TAB_CONTROLS && g_ui.ctrl_device == 1 && g_ui.rebinding_idx >= 0) {
+        int port = (g_ui.ctrl_player == 0) ? g_cfg.gp_port_p1 : g_cfg.gp_port_p2;
+        if (port < 0) port = 0;
+        static WORD s_prev_cap[2] = { 0, 0 };
+        static int  s_prev_cap_lt[2] = { 0, 0 };
+        static int  s_prev_cap_rt[2] = { 0, 0 };
+        XINPUT_STATE rst;
+        if (s_xinput_get_state((DWORD)port, &rst) == ERROR_SUCCESS) {
+            WORD cur_r = rst.Gamepad.wButtons;
+            WORD prs_r = (WORD)(cur_r & ~s_prev_cap[port]);
+            s_prev_cap[port] = cur_r;
+            int lt_r = (rst.Gamepad.bLeftTrigger > 80) ? 1 : 0;
+            int rt_r = (rst.Gamepad.bRightTrigger > 80) ? 1 : 0;
+            int lte_r = lt_r && !s_prev_cap_lt[port];
+            int rte_r = rt_r && !s_prev_cap_rt[port];
+            s_prev_cap_lt[port] = lt_r;
+            s_prev_cap_rt[port] = rt_r;
+            int gp_btn = first_pressed_xinput_btn(prs_r, lte_r, rte_r);
+            if (gp_btn != GP_BTN_NONE) {
+                UIAction act = ui_handle_gamepad_bind(&g_ui, &g_cfg, gp_btn, now_ms);
+                if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
+            }
+        }
+        return;
+    }
+
     XINPUT_STATE st;
     if (s_xinput_get_state(0, &st) != ERROR_SUCCESS) {
         g_prev_gp_buttons = 0;
@@ -612,16 +703,6 @@ static void poll_gamepad_menu(u32 now_ms) {
     int rt_edge = rt_now && !g_prev_gp_rt;
     g_prev_gp_lt = lt_now;
     g_prev_gp_rt = rt_now;
-
-    /* Interactive gamepad button capture (rising edge only so confirm 'A' isn't captured immediately!) */
-    if (g_ui.menu_open && g_ui.tab == TAB_CONTROLS && g_ui.ctrl_device == 1 && g_ui.rebinding_idx >= 0) {
-        int gp_btn = first_pressed_xinput_btn(pressed, lt_edge, rt_edge);
-        if (gp_btn != GP_BTN_NONE) {
-            UIAction act = ui_handle_gamepad_bind(&g_ui, &g_cfg, gp_btn, now_ms);
-            if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
-        }
-        return;
-    }
 
     /* Press Back + Start together on gamepad to toggle menu */
     if ((cur & (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START)) == (XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START) &&
@@ -716,6 +797,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_MOUSEWHEEL:
+            if (g_ui.menu_open) {
+                ui_handle_mouse_wheel(&g_ui, GET_WHEEL_DELTA_WPARAM(wp));
+            }
+            return 0;
         case WM_LBUTTONDOWN: {
             int ux = 0, uy = 0;
             if (client_to_ui_coords(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), &ux, &uy)) {
@@ -749,7 +835,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_CHAR:
-            if (g_ui.menu_open && g_ui.tab == TAB_NETPLAY && (g_ui.editing_ip || g_ui.editing_room)) {
+            if (g_ui.menu_open &&
+                ((g_ui.tab == TAB_NETPLAY && (g_ui.editing_ip || g_ui.editing_room)) ||
+                 (g_ui.tab == TAB_RA && (g_ui.editing_ra_user || g_ui.editing_ra_pass)))) {
                 ui_handle_char(&g_ui, &g_cfg, (char)wp);
                 return 0;
             }
@@ -762,7 +850,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (act != UI_ACT_NONE) execute_ui_action(act, now_ms);
                 return 0;
             }
-            /* Ctrl+V paste in menu -> paste Room Code (or IP if editing IP) */
+            /* Ctrl+V paste in menu -> Room Code / IP / RA username or password */
+            if (g_ui.menu_open && g_ui.tab == TAB_RA && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                char clip[64] = {0};
+                if (clipboard_paste_text(hwnd, clip, sizeof(clip))) {
+                    if (g_ui.editing_ra_pass) {
+                        snprintf(g_ui.ra_pass_buf, sizeof(g_ui.ra_pass_buf), "%s", clip);
+                        g_ui.editing_ra_pass = 0;
+                        ui_toast(&g_ui, now_ms, "PASTED PASSWORD");
+                    } else {
+                        snprintf(g_cfg.ra_user, sizeof(g_cfg.ra_user), "%s", clip);
+                        g_ui.editing_ra_user = 0;
+                        ui_toast(&g_ui, now_ms, "PASTED USERNAME");
+                    }
+                }
+                return 0;
+            }
             if (g_ui.menu_open && g_ui.tab == TAB_NETPLAY && wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 char clip[64] = {0};
                 if (clipboard_paste_text(hwnd, clip, sizeof(clip))) {
@@ -780,9 +883,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == VK_ESCAPE || wp == VK_F1) {
-                if (g_ui.editing_ip || g_ui.editing_room) {
+                if (g_ui.editing_ip || g_ui.editing_room || g_ui.editing_ra_user || g_ui.editing_ra_pass) {
                     g_ui.editing_ip = 0;
                     g_ui.editing_room = 0;
+                    g_ui.editing_ra_user = 0;
+                    g_ui.editing_ra_pass = 0;
                 } else if (g_ui.menu_open && g_ui.rebinding_idx >= 0) {
                     g_ui.rebinding_idx = -1;
                     ui_toast(&g_ui, now_ms, "BIND CANCELLED");
@@ -975,11 +1080,20 @@ static int run_headless_test(int num_frames) {
            g_rom_patches.continue_sub_addr, g_rom_patches.jp_continue_enter_addr,
            g_rom_patches.continue_gameover_addr, g_rom_patches.draw_num_addr,
            g_rom_patches.title_enter_opt_addr);
-    printf("[INFO] QoL Patch Sites: copy=0x%06X txt=0x%06X(fast=0x%06X) same=[0x%06X,0x%06X,0x%06X,0x%06X] lives=0x%06X\n",
+    printf("[INFO] QoL Patch Sites: copy=0x%06X txt=0x%06X(fast=0x%06X) same=[0x%06X,0x%06X,0x%06X,0x%06X] lives=0x%06X 1p=0x%06X 2p=0x%06X\n",
            g_rom_patches.copyright_wait_addr, g_rom_patches.text_skip_addr, g_rom_patches.text_fast_target,
            g_rom_patches.same_char_init_addr, g_rom_patches.same_char_left_addr,
            g_rom_patches.same_char_right_addr, g_rom_patches.same_char_join_addr,
-           g_rom_patches.lives_load_addr);
+           g_rom_patches.lives_load_addr,
+           g_rom_patches.title_1p_start_addr, g_rom_patches.title_2p_start_addr);
+    printf("[INFO] FUN Patch Sites: wpn_disp=0x%06X wpn_rates=[0x%06X,0x%06X,0x%06X,0x%06X] hud_p2=0x%06X hud_gfx=0x%06X cmps=[0x%06X,0x%06X,0x%06X,0x%06X]\n",
+           g_rom_patches.weapon_dispatch_addr,
+           g_rom_patches.weapon_rate_addrs[0], g_rom_patches.weapon_rate_addrs[1],
+           g_rom_patches.weapon_rate_addrs[2], g_rom_patches.weapon_rate_addrs[3],
+           g_rom_patches.hud_p2_check_addr,
+           g_rom_patches.char_hud_gfx_addr,
+           g_rom_patches.weapon_slot_cmp_addrs[0], g_rom_patches.weapon_slot_cmp_addrs[1],
+           g_rom_patches.weapon_slot_cmp_addrs[2], g_rom_patches.weapon_slot_cmp_addrs[3]);
 
     /* 5. Live Online Room Test */
     Genesis *g_cli = (Genesis *)calloc(1, sizeof(Genesis));
@@ -1183,7 +1297,37 @@ static int run_dump_launcher_ui(const char *out_dir) {
     ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 500);
     save_ui_bmp(p3, ui.pixels, UI_TEX_W, UI_TEX_H);
 
-    printf("Wrote launcher previews: %s, %s, %s\n", p1, p2, p3);
+    char p4[512];
+    snprintf(p4, sizeof(p4), "%s\\menu_ra.bmp", out_dir);
+    ra_init();
+    ui.menu_open = 1;
+    ui.tab = TAB_RA;
+    ui.cursor = 0;
+    snprintf(cfg.ra_user, sizeof(cfg.ra_user), "Soldier");
+    ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 500);
+    save_ui_bmp(p4, ui.pixels, UI_TEX_W, UI_TEX_H);
+
+    char p5[512];
+    snprintf(p5, sizeof(p5), "%s\\popup_ra.bmp", out_dir);
+    ra_push_demo_popup("Hard Corps Rookie", "Clear Stage 1 without losing a life", 10, 2000);
+    ui.menu_open = 0;
+    cfg.show_hud = 1;
+    cfg.ra_popups = 1;
+    ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 2000);
+    save_ui_bmp(p5, ui.pixels, UI_TEX_W, UI_TEX_H);
+    ra_shutdown();
+
+    char p6[512];
+    snprintf(p6, sizeof(p6), "%s\\menu_fun.bmp", out_dir);
+    ui.menu_open = 1;
+    ui.tab = TAB_FUN;
+    ui.cursor = 0;
+    cfg.gunslinger_mode = 1;
+    cfg.same_char_2p = 0;
+    ui_render(&ui, &cfg, &np, 1, "CONTRA HARDCORPS (CRC:47D700B9 RECOMP)", 60.0, 500);
+    save_ui_bmp(p6, ui.pixels, UI_TEX_W, UI_TEX_H);
+
+    printf("Wrote launcher previews: %s, %s, %s, %s, %s, %s\n", p1, p2, p3, p4, p5, p6);
     return 0;
 }
 
@@ -1351,14 +1495,229 @@ static int run_mods_test(const char *bmp_dir) {
     return all_ok ? 0 : 1;
 }
 
+/* Headless verification for Gunslinger [EXP] (Power Punch / Psychic / Victory Laser / Flamethrower)
+ * AND Coloured Twins visual capture + SAT tile diagnostics across all 4 characters! */
+static int run_twins_and_gunslinger_test(const char *out_dir) {
+    Genesis *g = (Genesis *)calloc(1, sizeof(Genesis));
+    if (!g) return 1;
+    int all_ok = 1;
+
+    /* Part A: Gunslinger [EXP] test on Ray with Fang Punch B (9), Fang Psychic D (11),
+     *         Browny Victory Laser A (12), Fang Flamethrower C (10) */
+    genesis_init(g);
+    genesis_apply_gameplay_mods(g, 1, 1, 3, 1, 1);
+    g->gunslinger_mode = 1;
+
+    int stage_f = -1;
+    for (int f = 0; f < 4500; f++) {
+        u16 pad = 0;
+        u16 p1_obj = (u16)(((u16)g->ram[0xD700u] << 8) | g->ram[0xD701u]);
+        u8 hud = g->ram[0xA086u];
+        int playable = (p1_obj != 0u && (hud == 3u || hud == 6u));
+        if (!playable && (f % 35 == 10 || f % 35 == 11)) {
+            pad = PAD_START | PAD_B | PAD_C;
+        } else if (playable && stage_f < 0) {
+            stage_f = f;
+        }
+        genesis_set_pad(g, 0, pad);
+        genesis_run_frame(g);
+        /* Keep P1 invincible during intro drop & wait until Ray has landed and enemies clear */
+        if (playable) g->ram[0xFA0Du] = 3u;
+        if (stage_f >= 0 && f >= stage_f + 260) break;
+    }
+
+    /* Assign deterministic 4-weapon Gunslinger loadout AFTER entering Stage 1 */
+    g->gunslinger_rolled = 1;
+    g->gunslinger_map[0][0] = 9;  /* Slot A = Fang Power Punch (B) */
+    g->gunslinger_map[0][1] = 11; /* Slot B = Fang Psychic Blaster (D) */
+    g->gunslinger_map[0][2] = 12; /* Slot C = Browny Victory Laser (A) */
+    g->gunslinger_map[0][3] = 10; /* Slot D = Fang Flamethrower (C) */
+    g->ram[0xFA0Fu] = 0x1Fu;      /* Unlock all 4 weapon slots in test harness */
+    for (int f = 0; f < 6; f++) { genesis_set_pad(g, 0, 0); genesis_run_frame(g); }
+
+    s8 piv_x = (s8)g->ram[0xD700u + 0x44u];
+    s8 piv_y = (s8)g->ram[0xD700u + 0x45u];
+    u8 piv_r = g->ram[0xD700u + 0x7Eu];
+    u16 px = (u16)(((u16)g->ram[0xD706u] << 8) | g->ram[0xD707u]);
+    u16 py = (u16)(((u16)g->ram[0xD70Au] << 8) | g->ram[0xD70Bu]);
+    int pivot_ok = (piv_y < -15 && piv_r >= 16);
+    printf("[%s] Gunslinger Ray Pivot: player=(%u,%u) pivot=(%d,%d) rad=%u hud=%u\n",
+           pivot_ok ? "PASS" : "FAIL", px, py, (int)piv_x, (int)piv_y, (unsigned)piv_r, g->ram[0xA086u]);
+    if (!pivot_ok) all_ok = 0;
+
+    const char *w_names[4] = { "Fang Power Punch (slot 1)", "Fang Psychic Blaster (slot 2)",
+                               "Browny Victory Laser (slot 3)", "Fang Flamethrower (slot 4)" };
+    const char *w_files[4] = { "gunslinger_ray_punch.bmp", "gunslinger_ray_psychic.bmp",
+                               "gunslinger_ray_vlaser_up.bmp", "gunslinger_ray_flame_up.bmp" };
+    for (int s = 1; s <= 4; s++) {
+        g->ram[0xFA0Eu] = (u8)s;
+        for (int f = 0; f < 10; f++) {
+            g->ram[0xFA0Du] = 3u;
+            genesis_set_pad(g, 0, 0);
+            genesis_run_frame(g);
+        }
+        int spawned = 0;
+        u16 best_bx = 0, best_by = 0;
+        int fire_frames = (s == 2) ? 60 : 30;
+        int snap_f      = (s == 2) ? 44 : 15;
+        for (int f = 0; f < fire_frames; f++) {
+            g->ram[0xFA0Du] = 3u;
+            u16 pad = (s == 2) ? ((f < 30) ? PAD_B : 0)
+                               : (PAD_B | ((s >= 3) ? (PAD_UP | PAD_RIGHT) : 0));
+            genesis_set_pad(g, 0, pad);
+            genesis_run_frame(g);
+            for (u32 a = 0xDC00u; a < 0xDF80u; a += 0x40u) {
+                u16 id = (u16)(((u16)g->ram[a] << 8) | g->ram[a + 1u]);
+                if (id != 0u) {
+                    u16 bx = (u16)(((u16)g->ram[a + 6u] << 8) | g->ram[a + 7u]);
+                    u16 by = (u16)(((u16)g->ram[a + 10u] << 8) | g->ram[a + 11u]);
+                    if (!spawned && by > 0u) { best_bx = bx; best_by = by; }
+                    spawned++;
+                }
+            }
+            if (f == snap_f && out_dir && out_dir[0]) {
+                char p[512]; snprintf(p, sizeof(p), "%s\\%s", out_dir, w_files[s - 1]);
+                save_ui_bmp_stride(p, g->vdp.framebuffer, (int)g->vdp.fb_width, (int)g->vdp.fb_height, FB_MAX_W);
+            }
+        }
+        u16 cur_py = (u16)(((u16)g->ram[0xD70Au] << 8) | g->ram[0xD70Bu]);
+        printf("[INFO] Gunslinger %s: active_bullet_frames=%d first_pos=(%u,%u) player_y=%u\n",
+               w_names[s - 1], spawned, best_bx, best_by, cur_py);
+    }
+
+    /* Part B: Coloured Twins capture & SAT tile audit for all 4 characters */
+    const char *cnames[4] = { "ray", "sheena", "fang", "browny" };
+    for (int ci = 0; ci < 4; ci++) {
+        genesis_init(g);
+        genesis_apply_gameplay_mods(g, 1, 1, 3, 1, 1);
+        g->same_char_2p = 1;
+        g->coloured_twins = 1;
+        g->gunslinger_mode = 0;
+
+        int stage_ready = -1;
+        for (int f = 0; f < 5500; f++) {
+            u16 p1 = 0, p2 = 0;
+            u8 active_mask = g->ram[0xA081u];
+            u16 p1_obj = (u16)(((u16)g->ram[0xD700u] << 8) | g->ram[0xD701u]);
+            u16 p2_obj = (u16)(((u16)g->ram[0xD780u] << 8) | g->ram[0xD781u]);
+            u8 hud = g->ram[0xA086u];
+            int playable = (p1_obj != 0u && (hud == 3u || hud == 6u));
+
+            if (active_mask == 0u) {
+                /* Wait until Title Screen is active, move cursor ($A00C) to 1 (2 PLAYERS), then START! */
+                u16 title_cur = (u16)(((u16)g->ram[0xA00Cu] << 8) | g->ram[0xA00Du]);
+                u16 mode_id   = (u16)(((u16)g->ram[0xA002u] << 8) | g->ram[0xA003u]);
+                if (mode_id != 4u) {
+                    /* Skip Konami logo / intro cutscene */
+                    if (f % 45 == 20 || f % 45 == 21) p1 = PAD_START;
+                } else if (title_cur != 1u) {
+                    /* On Title menu: press DOWN until cursor == 1 (2 PLAYERS) */
+                    if (f % 18 == 5 || f % 18 == 6) p1 = PAD_DOWN;
+                } else {
+                    /* Cursor is on 2 PLAYERS -> press START! */
+                    if (f % 18 == 12 || f % 18 == 13) p1 = PAD_START;
+                }
+            } else if (!playable) {
+                /* Character select & Briefing cutscene: force both chars = ci & advance */
+                g->ram[0xFA15u] = (u8)ci;
+                g->ram[0xFA35u] = (u8)ci;
+                if (f % 30 == 10 || f % 30 == 11) {
+                    p1 = PAD_START | PAD_B | PAD_C;
+                    p2 = PAD_START | PAD_B | PAD_C;
+                }
+            } else {
+                g->ram[0xFA0Du] = 3u;
+                g->ram[0xFA2Du] = 3u;
+                /* If P2 hasn't joined yet, press P2 START */
+                if (p2_obj == 0u && (f % 20 == 5 || f % 20 == 6)) {
+                    g->ram[0xFA35u] = (u8)ci;
+                    p2 = PAD_START;
+                }
+                if (p2_obj != 0u) {
+                    u16 cur_p1y = (u16)(((u16)g->ram[0xD70Au] << 8) | g->ram[0xD70Bu]);
+                    u16 cur_p2y = (u16)(((u16)g->ram[0xD78Au] << 8) | g->ram[0xD78Bu]);
+                    /* Trigger stage_ready only AFTER both players have landed on the street (y >= 324)! */
+                    if (stage_ready < 0 && cur_p1y >= 324u && cur_p2y >= 324u) {
+                        stage_ready = f;
+                    }
+                    if (stage_ready >= 0) {
+                        /* Walk P1 slightly left and P2 slightly right so both twins stand clearly side-by-side */
+                        if (f >= stage_ready + 15 && f < stage_ready + 32) {
+                            p1 = PAD_LEFT;
+                            p2 = PAD_RIGHT;
+                        } else if (f >= stage_ready + 32 && f < stage_ready + 34) {
+                            p1 = PAD_RIGHT; /* Turn P1 back facing right */
+                        }
+                    }
+                }
+            }
+            genesis_set_pad(g, 0, p1);
+            genesis_set_pad(g, 1, p2);
+            genesis_run_frame(g);
+            if (stage_ready >= 0 && f >= stage_ready + 165) break;
+        }
+
+        u16 p1x = (u16)(((u16)g->ram[0xD706u] << 8) | g->ram[0xD707u]);
+        u16 p1y = (u16)(((u16)g->ram[0xD70Au] << 8) | g->ram[0xD70Bu]);
+        u16 p2x = (u16)(((u16)g->ram[0xD786u] << 8) | g->ram[0xD787u]);
+        u16 p2y = (u16)(((u16)g->ram[0xD78Au] << 8) | g->ram[0xD78Bu]);
+        printf("[TWINS %s] active=0x%02X p1_char=%u p2_char=%u p1=(%u,%u) p2=(%u,%u) p1_id=%u p2_id=%u\n",
+               cnames[ci], g->ram[0xA081u], g->ram[0xFA15u], g->ram[0xFA35u], p1x, p1y, p2x, p2y,
+               (unsigned)(((u16)g->ram[0xD700u] << 8) | g->ram[0xD701u]),
+               (unsigned)(((u16)g->ram[0xD780u] << 8) | g->ram[0xD781u]));
+
+        /* Dump SAT entries in gameplay area (y >= 40) so we see P1 & P2's EXACT VRAM tiles & palettes! */
+        u32 sat_base = ((u32)(g->vdp.regs[5] & 0x7Eu)) << 9;
+        int idx = 0, vis = 0;
+        while (vis < 80) {
+            u32 sa = sat_base + (u32)(idx * 8);
+            u16 w0 = (u16)(((u16)g->vdp.vram[sa] << 8) | g->vdp.vram[sa + 1]);
+            u16 w1 = (u16)(((u16)g->vdp.vram[sa + 2] << 8) | g->vdp.vram[sa + 3]);
+            u16 w2 = (u16)(((u16)g->vdp.vram[sa + 4] << 8) | g->vdp.vram[sa + 5]);
+            u16 w3 = (u16)(((u16)g->vdp.vram[sa + 6] << 8) | g->vdp.vram[sa + 7]);
+            int sy = (w0 & 0x3FF) - 128;
+            int sx = (w3 & 0x1FF) - 128;
+            int tile = w2 & 0x7FF;
+            int pal = (w2 >> 13) & 3;
+            int sh = ((w1 >> 8) & 3) + 1;
+            int sw = ((w1 >> 10) & 3) + 1;
+            int next = w1 & 0x7F;
+            if (sy >= 120 && sy <= 220 && sx >= 0 && sx <= 300) {
+                printf("  SAT#%02d: xy=(%3d,%3d) %dx%d pal=%d tile=0x%03X..0x%03X\n",
+                       idx, sx, sy, sw * 8, sh * 8, pal, tile, tile + sw * sh - 1);
+            }
+            vis++;
+            if (next == 0 || next >= 80) break;
+            idx = next;
+        }
+        /* Print player sprite CRAM palette (line 0 and line 1) for each character */
+        for (int pl = 0; pl < 2; pl++) {
+            printf("  CRAM pal%d:", pl);
+            for (int k = 0; k < 16; k++) printf(" %06X", g->vdp.cram_rgb[1][pl * 16 + k] & 0xFFFFFFu);
+            printf("\n");
+        }
+
+        if (out_dir && out_dir[0]) {
+            char p[512];
+            snprintf(p, sizeof(p), "%s\\twin_%d_%s.bmp", out_dir, ci, cnames[ci]);
+            save_ui_bmp_stride(p, g->vdp.framebuffer, (int)g->vdp.fb_width, (int)g->vdp.fb_height, FB_MAX_W);
+        }
+    }
+
+    free(g);
+    return all_ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     char cli_rom_full[512] = "";
     char dump_ui_dir[512] = "";
     char test_mods_dir[512] = "";
+    char dump_twins_dir[512] = "";
     int  do_headless = 0;
     int  headless_frames = 920;
     int  do_audio_diag = 0;
     int  do_test_mods = 0;
+    int  do_dump_twins = 0;
 
     GetCurrentDirectoryA((DWORD)sizeof(g_orig_cwd), g_orig_cwd);
     get_exe_dir(g_exe_dir, sizeof(g_exe_dir));
@@ -1370,6 +1729,11 @@ int main(int argc, char **argv) {
             do_test_mods = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 snprintf(test_mods_dir, sizeof(test_mods_dir), "%s", argv[++i]);
+            }
+        } else if (strcmp(argv[i], "--dump-twins") == 0) {
+            do_dump_twins = 1;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                snprintf(dump_twins_dir, sizeof(dump_twins_dir), "%s", argv[++i]);
             }
         } else if (strcmp(argv[i], "--dump-launcher") == 0 && i + 1 < argc) {
             snprintf(dump_ui_dir, sizeof(dump_ui_dir), "%s", argv[++i]);
@@ -1393,7 +1757,7 @@ int main(int argc, char **argv) {
     /* Keep Contra Hard Comp.ini and saves/ neatly next to Contra Hard Comp.exe */
     SetCurrentDirectoryA(g_exe_dir);
 
-    if (do_headless || do_audio_diag || do_test_mods) {
+    if (do_headless || do_audio_diag || do_test_mods || do_dump_twins) {
         char err[256] = "";
         int loaded = 0;
         if (cli_rom_full[0]) {
@@ -1410,11 +1774,13 @@ int main(int argc, char **argv) {
         printf("[ROM] Loaded: %s (%u bytes) -> %s\n", g_rom_loaded_path, g_rom_size, g_rom_title_info);
         if (do_audio_diag) return run_audio_diag();
         if (do_test_mods) return run_mods_test(test_mods_dir);
+        if (do_dump_twins) return run_twins_and_gunslinger_test(dump_twins_dir);
         int rc = run_headless_test(headless_frames);
         /* Also test Cartridge Eject -> Empty -> Re-Insert lifecycle */
         char saved_path[512];
         snprintf(saved_path, sizeof(saved_path), "%s", g_rom_loaded_path);
         rom_eject();
+    ra_on_rom_ejected();
         int eject_ok = (!rom_is_loaded() && g_rom_size == 0);
         int reinsert_ok = rom_load_file(saved_path, NULL, 0) && rom_is_loaded();
         printf("[%s] Cartridge Eject & Re-Insert Cycle: eject=%d reinsert=%d\n",
@@ -1432,6 +1798,11 @@ int main(int argc, char **argv) {
     netplay_init(&g_net);
     ui_init(&g_ui);
     audio_init(44100);
+    ra_init();
+    ra_set_enabled(g_cfg.ra_enabled);
+    if (g_cfg.ra_enabled && g_cfg.ra_user[0] && g_cfg.ra_token[0]) {
+        ra_login_token(g_cfg.ra_user, g_cfg.ra_token);
+    }
 
     WNDCLASSEXA wc;
     memset(&wc, 0, sizeof(wc));
@@ -1502,8 +1873,8 @@ int main(int argc, char **argv) {
         if (rom_is_loaded()) {
             netplay_poll(&g_net, &g_gen, now_ms);
 
-            u16 p1 = poll_keyboard_map(g_cfg.keys_p1) | poll_gamepad(0);
-            u16 p2 = poll_keyboard_map(g_cfg.keys_p2) | poll_gamepad(1);
+            u16 p1 = poll_keyboard_map(g_cfg.keys_p1) | poll_gamepad(0, g_cfg.gp_port_p1);
+            u16 p2 = poll_keyboard_map(g_cfg.keys_p2) | poll_gamepad(1, g_cfg.gp_port_p2);
 
             /* Soft Reset combo: A + B + C + Start (rising edge on P1 or P2) */
             const u16 sr_mask = PAD_A | PAD_B | PAD_C | PAD_START;
@@ -1520,6 +1891,7 @@ int main(int argc, char **argv) {
                     genesis_set_pad(&g_gen, 0, out_p1);
                     genesis_set_pad(&g_gen, 1, out_p2);
                     genesis_run_frame(&g_gen);
+                    ra_do_frame(&g_gen, now_ms);
                     audio_submit(g_gen.audio_buf, g_gen.audio_samples_ready, g_cfg.volume, g_cfg.audio_mono);
                     if (g_gen.open_client_menu_req) {
                         g_gen.open_client_menu_req = 0;
@@ -1529,9 +1901,26 @@ int main(int argc, char **argv) {
                         g_ui.rebinding_idx = -1;
                     }
                 }
+            } else {
+                ra_poll_idle(now_ms);
+            }
+        } else {
+            ra_poll_idle(now_ms);
+        }
+
+        /* Persist fresh RA session token as soon as background login completes */
+        {
+            RaStatus rast;
+            ra_get_status(&rast);
+            if (rast.token_dirty) {
+                snprintf(g_cfg.ra_token, sizeof(g_cfg.ra_token), "%s", rast.token);
+                if (rast.username[0]) snprintf(g_cfg.ra_user, sizeof(g_cfg.ra_user), "%s", rast.username);
+                ra_clear_token_dirty();
+                config_save(&g_cfg);
             }
         }
 
+        g_ui.true_1p_mode = g_gen.true_1p_mode;
         int ui_vis = ui_render(&g_ui, &g_cfg, &g_net, rom_is_loaded(), g_rom_title_info, measured_fps, now_ms);
         render_frame(
             g_gen.vdp.framebuffer,
@@ -1567,6 +1956,7 @@ int main(int argc, char **argv) {
     }
 
     config_save(&g_cfg);
+    ra_shutdown();
     netplay_shutdown(&g_net);
     audio_shutdown();
     render_shutdown();

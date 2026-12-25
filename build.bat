@@ -14,7 +14,7 @@ del /q build\*.res 2>nul
 rc /nologo /fo "build\Contra Hard Comp.res" "src\Contra Hard Comp.rc"
 if errorlevel 1 exit /b 1
 
-cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /Isrc ^
+cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /DRC_CLIENT_SUPPORTS_HASH /Isrc /Isrc\rcheevos\include ^
     src\main.c ^
     src\rom_loader.c ^
     src\m68k_interp.c ^
@@ -28,6 +28,12 @@ cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /Isrc ^
     src\audio_win32.c ^
     src\render_d3d11.c ^
     src\ui_overlay.c ^
+    src\retroachievements.c ^
+    src\rcheevos\src\api\*.c ^
+    src\rcheevos\src\client\*.c ^
+    src\rcheevos\src\hash\*.c ^
+    src\rcheevos\src\runtime\*.c ^
+    src\rcheevos\src\util\*.c ^
     src\gen\recomp_lut.c ^
     src\gen\rom_recomp_00.c ^
     src\gen\rom_recomp_01.c ^
@@ -39,7 +45,7 @@ cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /Isrc ^
     src\gen\rom_recomp_07.c ^
     "build\Contra Hard Comp.res" ^
     /Fo:build\ /Fe:"Contra Hard Comp.exe" ^
-    user32.lib gdi32.lib comdlg32.lib shell32.lib d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib winmm.lib ws2_32.lib
+    user32.lib gdi32.lib comdlg32.lib shell32.lib d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib winmm.lib ws2_32.lib winhttp.lib ole32.lib windowscodecs.lib
 
 if errorlevel 1 (
     echo BUILD FAILED!

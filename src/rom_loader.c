@@ -12,6 +12,7 @@ u32        g_rom_size = 0;
 u32        g_rom_crc32 = 0;
 int        g_rom_recomp_match = 0;
 int        g_rom_ips_applied = 0;
+int        g_rom_is_probotector = 0;
 u8         g_rom_region_byte = 0xA0u;
 char       g_rom_loaded_path[512] = "";
 char        g_rom_title_info[128] = "";
@@ -52,6 +53,7 @@ void rom_eject(void) {
     g_rom_crc32 = 0;
     g_rom_recomp_match = 0;
     g_rom_ips_applied = 0;
+    g_rom_is_probotector = 0;
     g_rom_region_byte = 0xA0u;
     g_rom_loaded_path[0] = '\0';
     g_rom_title_info[0] = '\0';
@@ -540,6 +542,119 @@ static void rom_detect_patches(const u8 *rom, u32 sz, RomPatches *out) {
             break;
         }
     }
+
+    /* 10. Title Screen 1P / 2P start writers (for True 1-Player Mode architecture):
+     *     11FC 0001 A081 4E75  11FC 0002 A081 4E75  ...  11FC 0003 A081 4E75
+     */
+    for (u32 a = 0x000200u; a + 48u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x11FCu && rom_be16(rom + a + 2u) == 0x0001u &&
+            rom_be16(rom + a + 4u) == 0xA081u && rom_be16(rom + a + 6u) == 0x4E75u &&
+            rom_be16(rom + a + 8u) == 0x11FCu && rom_be16(rom + a + 10u) == 0x0002u &&
+            rom_be16(rom + a + 12u) == 0xA081u && rom_be16(rom + a + 14u) == 0x4E75u) {
+            out->title_1p_start_addr = a;
+            for (u32 k = 16u; k <= 40u && a + k + 8u <= code_limit; k += 2u) {
+                if (rom_be16(rom + a + k) == 0x11FCu &&
+                    rom_be16(rom + a + k + 2u) == 0x0003u &&
+                    rom_be16(rom + a + k + 4u) == 0xA081u &&
+                    rom_be16(rom + a + k + 6u) == 0x4E75u) {
+                    out->title_2p_start_addr = a + k;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
+    /* 11. Main player weapon fire dispatcher (Gunslinger randomizer):
+     *     102A 000E  D040  3E11  DE47  3E3B 7006  4EFB 7002
+     */
+    for (u32 a = 0x000200u; a + 18u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x102Au && rom_be16(rom + a + 2u) == 0x000Eu &&
+            rom_be16(rom + a + 4u) == 0xD040u && rom_be16(rom + a + 6u) == 0x3E11u &&
+            rom_be16(rom + a + 8u) == 0xDE47u && rom_be16(rom + a + 10u) == 0x3E3Bu &&
+            rom_be16(rom + a + 12u) == 0x7006u && rom_be16(rom + a + 14u) == 0x4EFBu &&
+            rom_be16(rom + a + 16u) == 0x7002u) {
+            out->weapon_dispatch_addr = a;
+            break;
+        }
+    }
+
+    /* 12. Per-character weapon fire cooldown / SFX helpers (up to 4) */
+    int wr_n = 0;
+    for (u32 a = 0x000200u; a + 12u < code_limit && wr_n < 4; a += 2u) {
+        u16 w0 = rom_be16(rom + a);
+        u16 w1 = rom_be16(rom + a + 2u);
+        u16 w2 = rom_be16(rom + a + 4u);
+        if (w1 == 0x000Eu) {
+            if (w0 == 0x102Au && w2 == 0x123Bu &&
+                rom_be16(rom + a + 6u) == 0x0020u &&
+                rom_be16(rom + a + 8u) == 0x3341u &&
+                rom_be16(rom + a + 10u) == 0x0056u) {
+                out->weapon_rate_addrs[wr_n++] = a;
+            } else if (w0 == 0x122Au && w2 == 0x103Bu &&
+                       rom_be16(rom + a + 8u) == 0x3340u &&
+                       rom_be16(rom + a + 10u) == 0x0056u) {
+                out->weapon_rate_addrs[wr_n++] = a;
+            }
+        }
+    }
+
+    /* 13. P2 HUD slot / "PRESS START" check entry (for surgical True 1P Mode HUD hiding):
+     *     7A01  0838 0001 A081  670E  4A38 FA2C
+     */
+    for (u32 a = 0x000200u; a + 14u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x7A01u &&
+            rom_be16(rom + a + 2u) == 0x0838u &&
+            rom_be16(rom + a + 4u) == 0x0001u &&
+            rom_be16(rom + a + 6u) == 0xA081u &&
+            rom_be16(rom + a + 8u) == 0x670Eu &&
+            rom_be16(rom + a + 10u) == 0x4A38u &&
+            rom_be16(rom + a + 12u) == 0xFA2Cu) {
+            out->hud_p2_check_addr = a;
+            break;
+        }
+    }
+
+    /* 14. Uncompressed 4-character HUD portrait + weapon icon 4bpp sheet (0x00124000):
+     *     4BF9 <gfx_addr:32>  102B 0015  0240 0003  720A
+     */
+    for (u32 a = 0x000200u; a + 14u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x4BF9u &&
+            rom_be16(rom + a + 6u) == 0x102Bu &&
+            rom_be16(rom + a + 8u) == 0x0015u &&
+            rom_be16(rom + a + 10u) == 0x0240u &&
+            rom_be16(rom + a + 12u) == 0x0003u &&
+            rom_be16(rom + a + 14u) == 0x720Au) {
+            u32 gfx = rom_be32(rom + a + 2u);
+            if (gfx + 0x1000u <= sz) {
+                out->char_hud_gfx_addr = gfx;
+            }
+            break;
+        }
+    }
+
+    /* 15. Tethered / charge weapon slot checks: cmpi.b #3/#4, 0x000E(An) */
+    int wc_n = 0;
+    for (u32 a = 0x000200u; a + 6u < code_limit && wc_n < 4; a += 2u) {
+        u16 w0 = rom_be16(rom + a);
+        u16 w1 = rom_be16(rom + a + 2u);
+        u16 w2 = rom_be16(rom + a + 4u);
+        if ((w0 & 0xFFF8u) == 0x0C28u && (w1 == 0x0003u || w1 == 0x0004u) && w2 == 0x000Eu) {
+            out->weapon_slot_cmp_addrs[wc_n++] = a;
+        }
+    }
+
+    /* 16. Player pose shoulder-pivot / barrel-radius loader (for Gunslinger sweep/orbit weapons):
+     *     135A 0044  135A 0045  135A 007E
+     */
+    for (u32 a = 0x000200u; a + 12u < code_limit; a += 2u) {
+        if (rom_be16(rom + a) == 0x135Au && rom_be16(rom + a + 2u) == 0x0044u &&
+            rom_be16(rom + a + 4u) == 0x135Au && rom_be16(rom + a + 6u) == 0x0045u &&
+            rom_be16(rom + a + 8u) == 0x135Au && rom_be16(rom + a + 10u) == 0x007Eu) {
+            out->pivot_setup_addr = a;
+            break;
+        }
+    }
 }
 
 /*
@@ -701,6 +816,8 @@ int rom_load_file(const char *path, char *err_buf, size_t err_cap) {
         g_rom_crc32 = crc;
         g_rom_recomp_match = (crc == g_recomp_rom_crc32) ? 1 : 0;
     }
+    g_rom_is_probotector = (mem_contains_ci(g_rom_data + 0x120, 96, "PROBOTECTOR") ||
+                            mem_contains_ci(g_rom_data + 0x180, 14, "T-95116")) ? 1 : 0;
     g_rom_region_byte = detect_region_byte(g_rom_data);
     rom_detect_patches(g_rom_data, g_rom_size, &g_rom_patches);
     rom_extract_ui_assets(g_rom_data, g_rom_size);

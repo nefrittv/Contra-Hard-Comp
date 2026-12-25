@@ -28,6 +28,8 @@ enum MenuTab {
     TAB_VIDEO_AUDIO,
     TAB_CONTROLS,
     TAB_NETPLAY,
+    TAB_RA,
+    TAB_FUN,
     TAB_COUNT
 };
 
@@ -85,6 +87,14 @@ typedef struct AppConfig {
     int           keys_p2[KEY_BIND_COUNT];     /* Win32 VK codes for Player 2 */
     int           gp_binds_p1[KEY_BIND_COUNT]; /* GpButtonId values for Player 1 */
     int           gp_binds_p2[KEY_BIND_COUNT]; /* GpButtonId values for Player 2 */
+    int           gp_port_p1;                  /* -1=OFF, 0=PAD 1, 1=PAD 2 */
+    int           gp_port_p2;                  /* -1=OFF, 0=PAD 1, 1=PAD 2 */
+    int           ra_enabled;                  /* 0/1 RetroAchievements enabled (Softcore) */
+    int           ra_popups;                   /* 0/1 In-game achievement popup alerts */
+    int           gunslinger_mode;             /* 0/1 Experimental Gunslinger weapon randomizer */
+    int           coloured_twins;              /* 0/1 Recolor P2 when 2P Same Char is ON */
+    char          ra_user[64];                 /* RetroAchievements username */
+    char          ra_token[64];                /* RetroAchievements auth token (never stores password!) */
 } AppConfig;
 
 typedef struct ResPreset {
@@ -106,7 +116,12 @@ typedef struct UIState {
     int  launcher_slot_hover; /* 1 if mouse hovers the visual cartridge slot */
     int  editing_ip;
     int  editing_room;
-    int  rebinding_idx; /* -1 = not waiting, 0..11 = waiting for key/gamepad press */
+    int  editing_ra_user;
+    int  editing_ra_pass;
+    int  ra_scroll;
+    int  true_1p_mode;    /* Mirrors g_gen.true_1p_mode to lock Netplay UI in 1P mode */
+    char ra_pass_buf[64]; /* Memory-only password buffer; never saved to .ini */
+    int  rebinding_idx;   /* -1 = not waiting, 0..11 = waiting for key/gamepad press */
     char launcher_status[160];
     int  launcher_status_is_err;
     char toast[128];
@@ -118,6 +133,7 @@ typedef enum UIAction {
     UI_ACT_NONE = 0,
     UI_ACT_APPLY_VIDEO,
     UI_ACT_APPLY_GAMEPLAY,
+    UI_ACT_APPLY_FUN,
     UI_ACT_SAVE_CONFIG,
     UI_ACT_ROM_INSERT,
     UI_ACT_ROM_EJECT,
@@ -130,6 +146,9 @@ typedef enum UIAction {
     UI_ACT_LAN_SCAN,
     UI_ACT_LAN_JOIN,
     UI_ACT_LAN_DISCONNECT,
+    UI_ACT_RA_TOGGLE,
+    UI_ACT_RA_LOGIN,
+    UI_ACT_RA_LOGOUT,
     UI_ACT_RESET_KEYS,
     UI_ACT_RESET_GAME,
     UI_ACT_EXIT_GAME
@@ -149,6 +168,7 @@ UIAction ui_handle_key(UIState *ui, AppConfig *cfg, const Netplay *np, WPARAM vk
 UIAction ui_handle_gamepad_bind(UIState *ui, AppConfig *cfg, int gp_btn, u32 now_ms);
 UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
                               int ux, int uy, int clicked, u32 now_ms);
+void ui_handle_mouse_wheel(UIState *ui, int delta);
 void ui_handle_char(UIState *ui, AppConfig *cfg, char ch);
 int  ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
                int rom_loaded, const char *rom_title, double measured_fps, u32 now_ms);

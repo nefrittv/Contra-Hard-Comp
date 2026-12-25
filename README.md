@@ -37,18 +37,29 @@
 - Supports **Insert / Change ROM**, **Folder Auto-Scan**, and **Eject ROM** at runtime directly from the `ESC` menu.
 - Validates Sega Mega Drive headers, Konami product serials (`T-95106`, `T-95093`, `T-95036`, `T-95066`, `T-95116`), and CRC32 fingerprints; automatically rejects unrelated files.
 
-### 5. Universal Region-Free Gameplay Options & Native Title Menu Integration
+### 5. Universal Region-Free Gameplay Options, True 1-Player Mode & Native Title Menu Integration
 - **3-Hit Lifebar (JP Style)** (`OFF` / `ON`, default `OFF`): Toggleable at any time (even live mid-level!) across **every** ROM region (USA, EU *Probotector*, Japan, translations). Fully decoupled from ROM defaults — `ON` enables the authentic Japanese 3-hit life system with invincibility frames and visual HUD health pips (`0x800D`/`0x800E`) on any ROM; `OFF` enforces classic 1-hit hardcore with no lifebar even on the Japanese ROM.
 - **Unlimited Continues (JP Style)** (`OFF` / `ON`, default `OFF`): `ON` enables unlimited continues with a clean continue screen on any ROM; `OFF` enforces 5 limited continues with remaining-credit display and Game Over even on the Japanese ROM.
+- **Starting Lives (`3–5`)**, **2P Same Character (`OFF` / `ON`)**, **Fast Cutscenes & Copyright Skip**, and **Automatic Sibling `.ips` Patching in RAM** (place `<rom_name>.ips` next to your ROM without modifying the original file).
+- **True 1-Player Mode**: Choosing `1 PLAYER` on the Title Screen enters an authentic solo run — the inactive top-right `2P PRESS START` HUD slot is cleanly erased during gameplay (without overlapping briefings/dialogs), P2 join input is blocked, and Online/LAN Netplay is locked. Choosing `2 PLAYERS` enables full local 2-player co-op on one PC (two gamepads, keyboard + gamepad, or shared/dual keyboards) and online/LAN co-op.
 - **Unified Title Screen `OPTIONS` / `SETTINGS` Button**: Selecting `OPTIONS` / `SETTINGS` in the game's title menu on any ROM opens the native PC client settings panel directly instead of the legacy Mega Drive options screen.
 
-### 6. Zero-VPN Online Co-op & LAN Multiplayer
+### 6. RetroAchievements (Softcore)
+- Built-in MIT-licensed **`rcheevos`** integration over native Windows `WinHTTP` + `WIC` (zero external DLLs) in the **`ACHIEVE`** tab.
+- Displays your RetroAchievements profile card with live avatar download, unlocked/total progress bar, scrollable achievement list (mouse wheel + scrollbar), and armored top-right `ACHIEVEMENT UNLOCKED` popups.
+- Works across supported *Contra: Hard Corps* / *Probotector* dumps with byte-swapped Mega Drive RAM tracking (Softcore mode).
+
+### 7. FUN Tab — Experimental Gameplay Modifiers
+- **GUNSLINGER [EXP]**: Shuffles the entire 16-weapon cross-character arsenal (Ray, Sheena, Fang, Browny) at the start of every run — assigning 4 unique random weapons in 1P (or 8 unique non-duplicate weapons across both players in 2P) with synced HUD weapon icons, full pod-pickup progression, cross-character Fang Power Punch / Psychic Blaster timers, and per-pose barrel-pivot synthesis for sweep/orbit weapons.
+- **COLOURED TWINS** *(requires `2P SAME CHAR: ON`)*: Gives Player 2 a hand-crafted, authentic 16-bit Sega Genesis alternate palette whenever both players choose the same character — with dedicated palettes for all 4 **Contra: Hard Corps** heroes (*Ray*, *Sheena*, *Fang*, *Browny*) AND all 4 **Probotector** robots (*CX-1*, *CX-2*, *CX-3*, *CX-4*).
+
+### 8. Zero-VPN Online Co-op & LAN Multiplayer
 - **Cross-Country Online Room Codes**: Pure-C Winsock2 MQTT 3.1.1 signaling/relay transport (`TCP_NODELAY`) with automatic redundant broker failover + background STUN NAT traversal and automatic upgrade to **direct UDP P2P**. Works across countries and strict CGNAT with no Radmin/Hamachi/port-forwarding required.
 - **Direct LAN Mode**: UDP `27888` with automatic LAN broadcast host discovery (`27889`) and UPnP IGD port mapping.
 - Deterministic lockstep with 8-frame redundant input packets, live ping display, configurable input delay (`1–12` frames), and host-initiated state resync on load/reset.
 - *Note: Both players must load an identical ROM dump for synchronized netplay.*
 
-### 7. Controls, Save States & UX
+### 9. Controls, Save States & UX
 - **10 Save State Slots** (`saves/slot_0..9.ksv`) with CRC32 integrity verification (`F5` Save / `F6` Cycle Slot / `F8` Load).
 - **Full Keyboard Rebinding** for all 12 Sega Genesis 6-button inputs independently for Player 1 and Player 2 (saved to `Contra Hard Comp.ini`).
 - **Auto-Detected Gamepads**: Xbox / XInput + generic USB / DirectInput (including 6-button Sega USB controllers) with switchable **Classic Genesis** and **Modern Action** layouts (`Back + Start` opens the menu).
@@ -87,7 +98,7 @@ Requirements:
 build.bat
 ```
 
-Output: `Contra Hard Comp.exe` (fully standalone x64 executable statically linked with `/MT` — zero third-party or VC++ Redistributable DLL dependencies, linked only against standard Windows system libraries: `user32`, `gdi32`, `comdlg32`, `shell32`, `d3d11`, `dxgi`, `d3dcompiler`, `dxguid`, `winmm`, `ws2_32`).
+Output: `Contra Hard Comp.exe` (fully standalone x64 executable statically linked with `/MT` — zero third-party or VC++ Redistributable DLL dependencies, linked only against standard Windows system libraries: `user32`, `gdi32`, `comdlg32`, `shell32`, `d3d11`, `dxgi`, `d3dcompiler`, `dxguid`, `winmm`, `ws2_32`, `winhttp`, `ole32`, `windowscodecs`).
 
 ### Automated Self-Test
 ```bat

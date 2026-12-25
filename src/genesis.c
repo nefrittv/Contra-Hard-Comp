@@ -1,6 +1,7 @@
 #include "genesis.h"
 #include "m68k_ops.h"
 #include "rom_loader.h"
+#include <time.h>
 
 void genesis_init(Genesis *g) {
     memset(g, 0, sizeof(*g));
@@ -75,6 +76,8 @@ void genesis_reset(Genesis *g) {
     u8 sc2 = g->same_char_2p;
     u8 sk  = g->skip_cutscenes;
     u8 gha = g->gameplay_hooks_active;
+    u8 gsm = g->gunslinger_mode;
+    u8 ctw = g->coloured_twins;
     u8 use_rc = (u8)(g_rom_recomp_match ? 1 : 0);
 
     memset(g->ram, 0, sizeof(g->ram));
@@ -95,6 +98,12 @@ void genesis_reset(Genesis *g) {
     g->gameplay_hooks_active = gha;
     g->cont_hook_returning = 0;
     g->open_client_menu_req = 0;
+    g->true_1p_mode = 0;
+    g->true_1p_slot = 0;
+    g->gunslinger_mode = gsm;
+    g->coloured_twins = ctw;
+    g->gunslinger_rolled = 0;
+    memset(g->gunslinger_map, 0, sizeof(g->gunslinger_map));
     g->tmss_locked = 0;
     g->frame_count = 0;
     g->audio_acc = 0.0;
@@ -121,6 +130,11 @@ void genesis_reset(Genesis *g) {
 
 void genesis_set_pad(Genesis *g, int player, u16 buttons) {
     if (player >= 0 && player < 2) {
+        /* True 1-Player Mode: completely suppress input on the inactive player port */
+        if (g->true_1p_mode && player != (int)g->true_1p_slot) {
+            g->pad[player].buttons = 0u;
+            return;
+        }
         g->pad[player].buttons = buttons;
     }
 }
@@ -232,6 +246,39 @@ static void enqueue_hud_hp_refresh(Genesis *g, int player, u8 cur_hp, u8 max_hp)
             return;
         }
     }
+}
+
+static void genesis_roll_gunslinger(Genesis *g) {
+    static u32 s_roll_seq = 0x13579BDFu;
+    u8 pool[16];
+    for (u8 i = 0; i < 16u; i++) pool[i] = i;
+
+    u32 seed = (u32)time(NULL) ^ (u32)g->cpu.total_cycles ^ (g->frame_count * 2654435761u) ^ s_roll_seq;
+    s_roll_seq += 0x9E3779B9u;
+    if (seed == 0u) seed = 0xA53C9E17u;
+    for (int i = 15; i > 0; i--) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        int j = (int)(seed % (u32)(i + 1));
+        u8 tmp = pool[i];
+        pool[i] = pool[j];
+        pool[j] = tmp;
+    }
+    for (int s = 0; s < 4; s++) {
+        g->gunslinger_map[0][s] = pool[s];
+        g->gunslinger_map[1][s] = pool[4 + s];
+    }
+    g->gunslinger_rolled = 1u;
+}
+
+void genesis_apply_fun_mods(Genesis *g, int gunslinger_mode, int coloured_twins) {
+    u8 new_gs = (u8)(gunslinger_mode ? 1 : 0);
+    if (new_gs && (!g->gunslinger_mode || !g->gunslinger_rolled)) {
+        genesis_roll_gunslinger(g);
+    }
+    g->gunslinger_mode = new_gs;
+    g->coloured_twins  = (u8)(coloured_twins ? 1 : 0);
 }
 
 void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont,
@@ -485,10 +532,122 @@ int genesis_try_rom_hook(Genesis *g, u32 pc) {
         u16 lv = (u16)(g->starting_lives ? g->starting_lives : 3u);
         m68k_set_d16(c, 6, lv);
         c->sr = (u16)((c->sr & ~(SR_N | SR_Z | SR_V | SR_C)) | (lv == 0u ? SR_Z : 0u));
+        if (g->gunslinger_mode && !g->gunslinger_rolled) {
+            genesis_roll_gunslinger(g);
+        }
         c->pc = pc + 4u;
         c->cycles -= 12;
         c->total_cycles += 12ull;
         return 1;
+    }
+
+    /* 9. Title Screen 1P / 2P start detection for True 1-Player Mode (+ fresh Gunslinger roll per run) */
+    if (g_rom_patches.title_1p_start_addr != 0u) {
+        if (pc == g_rom_patches.title_1p_start_addr) {
+            g->true_1p_mode = 1u;
+            g->true_1p_slot = 0u;
+            if (g->gunslinger_mode) genesis_roll_gunslinger(g);
+            return 0; /* Run original move.b #1,$A081.w; rts */
+        }
+        if (pc == g_rom_patches.title_1p_start_addr + 8u) {
+            g->true_1p_mode = 1u;
+            g->true_1p_slot = 1u;
+            if (g->gunslinger_mode) genesis_roll_gunslinger(g);
+            return 0; /* Run original move.b #2,$A081.w; rts */
+        }
+    }
+    if (g_rom_patches.title_2p_start_addr != 0u && pc == g_rom_patches.title_2p_start_addr) {
+        g->true_1p_mode = 0u;
+        if (g->gunslinger_mode) genesis_roll_gunslinger(g);
+        return 0; /* Run original move.b #3,$A081.w; rts */
+    }
+
+    /* 10. Gunslinger [EXP] main weapon fire dispatcher: cross-character 16-weapon pool! */
+    if (g->gunslinger_mode && g_rom_patches.weapon_dispatch_addr != 0u &&
+        pc == g_rom_patches.weapon_dispatch_addr) {
+        u32 paddr = c->a[2] & 0xFFFFu;
+        int p = (paddr >= 0xFA20u) ? 1 : 0;
+        u8 slot = g->ram[paddr + 0x0Eu];
+        if (slot >= 1u && slot <= 4u) {
+            if (!g->gunslinger_rolled) genesis_roll_gunslinger(g);
+            u8 wid = g->gunslinger_map[p][slot - 1u];
+            u16 target_slot = (u16)((wid & 3u) + 1u);
+            u16 target_char = (u16)((wid >> 2) + 1u);
+            m68k_set_d16(c, 0, (u16)(target_slot * 2u));
+            m68k_set_d16(c, 7, (u16)(target_char * 2u));
+            c->pc = pc + 10u; /* Lands on 3E3B 7006; 4EFB 7002 jump table */
+            c->cycles -= 24;
+            c->total_cycles += 24ull;
+            return 1;
+        }
+    }
+
+    /* 11. Gunslinger [EXP] per-character weapon fire cooldown / SFX helpers */
+    if (g->gunslinger_mode) {
+        for (int i = 0; i < 4; i++) {
+            if (g_rom_patches.weapon_rate_addrs[i] != 0u && pc == g_rom_patches.weapon_rate_addrs[i]) {
+                u32 paddr = c->a[2] & 0xFFFFu;
+                int p = (paddr >= 0xFA20u) ? 1 : 0;
+                u8 slot = g->ram[paddr + 0x0Eu];
+                if (slot >= 1u && slot <= 4u) {
+                    if (!g->gunslinger_rolled) genesis_roll_gunslinger(g);
+                    u8 target_slot = (u8)((g->gunslinger_map[p][slot - 1u] & 3u) + 1u);
+                    u16 op = bus_read16(g, pc);
+                    if (op == 0x102Au) m68k_set_d8(c, 0, target_slot);
+                    else               m68k_set_d8(c, 1, target_slot);
+                    c->pc = pc + 4u;
+                    c->cycles -= 12;
+                    c->total_cycles += 12ull;
+                    return 1;
+                }
+                break;
+            }
+        }
+    }
+
+    /* 12. Gunslinger [EXP] tethered / charge weapon slot checks (cmpi.b #3/#4, 0x0E(An)) */
+    if (g->gunslinger_mode) {
+        for (int i = 0; i < 4; i++) {
+            if (g_rom_patches.weapon_slot_cmp_addrs[i] != 0u && pc == g_rom_patches.weapon_slot_cmp_addrs[i]) {
+                u16 op = bus_read16(g, pc);
+                int reg = (int)(op & 7u);
+                u8 imm = (u8)(bus_read16(g, pc + 2u) & 0xFFu);
+                u32 paddr = c->a[reg] & 0xFFFFu;
+                int p = (paddr >= 0xFA20u) ? 1 : 0;
+                u8 slot = g->ram[paddr + 0x0Eu];
+                u8 mapped = (slot >= 1u && slot <= 4u)
+                            ? (u8)((g->gunslinger_map[p][slot - 1u] & 3u) + 1u)
+                            : slot;
+                (void)m68k_sub8(c, mapped, imm);
+                c->pc = pc + 6u;
+                c->cycles -= 16;
+                c->total_cycles += 16ull;
+                return 1;
+            }
+        }
+    }
+
+    /* 13. Gunslinger [EXP] shoulder-pivot & barrel-radius synthesis for Ray/Sheena poses:
+     *     Ray & Sheena have (0,0,0) in the ROM pivot table because they have no native sweep
+     *     weapons; derive exact per-pose (0, m2_y, m2_x) from their horizontal-right muzzle! */
+    if (g->gunslinger_mode && g_rom_patches.pivot_setup_addr != 0u &&
+        pc == g_rom_patches.pivot_setup_addr) {
+        u32 a2 = c->a[2];
+        u8 py = bus_read8(g, a2 + 1u);
+        u8 rad = bus_read8(g, a2 + 2u);
+        if (py == 0u && rad == 0u) {
+            u8 m2x = bus_read8(g, a2 + 8u);
+            u8 m2y = bus_read8(g, a2 + 9u);
+            u8 eff_rad = (m2x >= 8u && m2x <= 40u) ? m2x : 22u;
+            bus_write8(g, c->a[1] + 0x44u, 0u);
+            bus_write8(g, c->a[1] + 0x45u, m2y);
+            bus_write8(g, c->a[1] + 0x7Eu, eff_rad);
+            c->a[2] = a2 + 3u;
+            c->pc = pc + 12u;
+            c->cycles -= 36;
+            c->total_cycles += 36ull;
+            return 1;
+        }
     }
 
     return 0;
@@ -812,9 +971,104 @@ static inline void genesis_step_audio_slice(Genesis *g, int m68k_cyc, int z80_cy
     }
 }
 
+/* Clear True 1P mode on Title/Intro, and erase inactive P2 HUD half strictly during active
+ * gameplay HUD states ($A086 == 3 normal HUD or $A086 == 6 post-dialog HUD) using the game's
+ * solid-black tile 0x8006. Briefings & dialogs ($A086 == 2, 4, 5) are 100% untouched! */
+static void genesis_apply_true_1p_hud(Genesis *g) {
+    if (!g->true_1p_mode) return;
+    if (g->ram[0xA081u] == 0u && g->ram[0xA002u] == 0u) {
+        g->true_1p_mode = 0u;
+        return;
+    }
+    u8 hud_st = g->ram[0xA086u];
+    if (hud_st != 3u && hud_st != 6u) return;
+    u8 inactive_bit = g->true_1p_slot ? 1u : 2u;
+    if ((g->ram[0xA081u] & inactive_bit) != 0u) return;
+
+    u32 win_base = (u32)(g->vdp.regs[3] & 0x3Eu) << 10;
+    int row_tiles = (g->vdp.regs[12] & 1u) ? 64 : 32;
+    int col_start = (g->true_1p_slot == 0) ? 20 : 0;
+    int col_end   = (g->true_1p_slot == 0) ? 40 : 20;
+    if (col_end > row_tiles) col_end = row_tiles;
+
+    for (int row = 0; row < 5; row++) {
+        u32 row_off = win_base + (u32)(row * row_tiles) * 2u;
+        for (int col = col_start; col < col_end; col++) {
+            u32 off = (row_off + (u32)col * 2u) & 0xFFFFu;
+            g->vdp.vram[off]      = 0x80u;
+            g->vdp.vram[off + 1u] = 0x06u;
+        }
+    }
+}
+
+/* Keep Gunslinger [EXP] HUD weapon icons (A/B/C/D) synced with the shuffled 16-weapon loadout.
+ * Does NOT auto-unlock weapons — players still collect A/B/C/D pods normally during the mission! */
+static void genesis_apply_gunslinger_hud(Genesis *g) {
+    if (!g->gunslinger_mode) return;
+    u8 hud_st = g->ram[0xA086u];
+    if (hud_st != 3u && hud_st != 6u) return;
+    if (!g->gunslinger_rolled) genesis_roll_gunslinger(g);
+
+    u32 gfx_base = g_rom_patches.char_hud_gfx_addr;
+    if (gfx_base == 0u || gfx_base + 0x1000u > g_rom_size) return;
+
+    for (int p = 0; p < 2; p++) {
+        if ((g->ram[0xA081u] & (1u << p)) == 0u) continue;
+        u32 vram_icon_base = (p == 0) ? 0x0C00u : 0x1000u;
+        for (int s = 0; s < 4; s++) {
+            u8 wid = g->gunslinger_map[p][s];
+            u32 src = gfx_base + (u32)(wid >> 2) * 0x400u + 0x200u + (u32)(wid & 3u) * 0x80u;
+            memcpy(&g->vdp.vram[vram_icon_base + (u32)s * 0x80u], &g_rom_data[src], 0x80u);
+        }
+    }
+}
+
+/* Tick Fang's Power Punch / Psychic Blaster animation timer (0x31(a3) / 0x46(a3))
+ * for non-Fang characters in Gunslinger [EXP] mode so Punch & Psychic fire cleanly! */
+static void genesis_tick_gunslinger_weapons(Genesis *g) {
+    if (!g->gunslinger_mode) return;
+    u8 hud_st = g->ram[0xA086u];
+    if (hud_st != 3u && hud_st != 6u) return;
+    static const u32 objs[2] = { 0xD700u, 0xD780u };
+    for (int p = 0; p < 2; p++) {
+        u32 obj = objs[p];
+        u16 cid = (u16)(((u16)g->ram[obj] << 8) | g->ram[obj + 1u]);
+        if (cid < 1u || cid > 4u || cid == 3u) continue; /* Fang ticks natively at 0x00E162 */
+        u16 a3 = (u16)(((u16)g->ram[obj + 0x62u] << 8) | g->ram[obj + 0x63u]);
+        if (a3 < 0x8000u) continue;
+        u32 off31 = (a3 + 0x31u) & 0xFFFFu;
+        u32 off46 = (a3 + 0x46u) & 0xFFFFu;
+        u8 t = g->ram[off31];
+        if (t == 0u) {
+            g->ram[off46] = 0u;
+        } else {
+            t--;
+            g->ram[off31] = t;
+            if (t == 0u) {
+                g->ram[off46] = 0u;
+            } else if (t == 0x0Bu) {
+                g->ram[off46] |= 0x80u;
+            }
+        }
+    }
+}
+
 /* ===== Deterministic Scanline Frame Execution ===== */
 void genesis_run_frame(Genesis *g) {
     VDP *v = &g->vdp;
+    genesis_apply_true_1p_hud(g);
+    genesis_apply_gunslinger_hud(g);
+    genesis_tick_gunslinger_weapons(g);
+    /* Coloured Twins: recolor P2 when 2P Same Char is ON and both players share the same character */
+    {
+        int p1c = (int)(g->ram[0xFA15u] & 3u);
+        int p2c = (int)(g->ram[0xFA35u] & 3u);
+        int twins_on = (g->same_char_2p && g->coloured_twins &&
+                        !g->true_1p_mode &&
+                        (g->ram[0xA081u] & 3u) == 3u &&
+                        p1c == p2c) ? 1 : 0;
+        vdp_set_p2_recolor(twins_on, p2c, g_rom_is_probotector);
+    }
     vdp_begin_frame(v);
 
     int active_lines = (int)v->fb_height; /* 224 or 240 */
@@ -891,6 +1145,10 @@ void genesis_run_frame(Genesis *g) {
     while (g->audio_samples_ready < AUDIO_SAMPLES_PER_FRAME) {
         genesis_emit_audio_sample(g);
     }
+
+    /* Enforce True 1P HUD mask and Gunslinger icons after frame logic so the next frame starts clean */
+    genesis_apply_true_1p_hud(g);
+    genesis_apply_gunslinger_hud(g);
 
     v->odd_frame ^= 1u;
     g->frame_count++;

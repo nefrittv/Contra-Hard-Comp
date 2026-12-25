@@ -86,6 +86,12 @@ struct Genesis {
     u8          gameplay_hooks_active; /* 1 when menu-driven rule enforcement is active */
     u8          cont_hook_returning;   /* Re-entrancy guard for JP 5-continue digit draw */
     u8          open_client_menu_req;  /* Set to 1 when player selects OPTIONS/SETTINGS on Title Screen */
+    u8          true_1p_mode;          /* 1 = True Single-Player mode (no P2 join, no P2 HUD, no Netplay) */
+    u8          true_1p_slot;          /* 0 = P1 is the sole player, 1 = P2 is the sole player */
+    u8          gunslinger_mode;       /* 1 = Experimental Gunslinger weapon randomizer */
+    u8          coloured_twins;        /* 1 = Recolor P2 when 2P Same Char is ON and both pick same char */
+    u8          gunslinger_rolled;     /* 1 once weapon map has been shuffled for current run */
+    u8          gunslinger_map[2][4];  /* [player 0..1][slot 0..3] -> weapon ID 0..15 (char*4 + wpn) */
 };
 
 void genesis_init(Genesis *g);
@@ -93,6 +99,7 @@ void genesis_reset(Genesis *g);
 void genesis_sfx_reinit_from_z80(Genesis *g);
 void genesis_apply_gameplay_mods(Genesis *g, int jp_3hit_lifebar, int jp_unlim_cont,
                                  int starting_lives, int same_char_2p, int skip_cutscenes);
+void genesis_apply_fun_mods(Genesis *g, int gunslinger_mode, int coloured_twins);
 int  genesis_try_rom_hook(Genesis *g, u32 pc);
 void genesis_set_pad(Genesis *g, int player, u16 buttons);
 void genesis_run_frame(Genesis *g);

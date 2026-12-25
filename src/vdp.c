@@ -16,6 +16,138 @@ static inline void vdp_update_color(VDP *v, int idx) {
     v->cram_rgb[2][idx] = 0xFF000000u | ((u32)s_dac_highlight[r] << 16) | ((u32)s_dac_highlight[g] << 8) | (u32)s_dac_highlight[b];
 }
 
+static int s_p2_recolor_active = 0;
+static int s_p2_recolor_char   = 0; /* 0=Ray/CX1, 1=Sheena/CX2, 2=Fang/CX3, 3=Browny/CX4 */
+static int s_p2_recolor_probo  = 0; /* 1 = Probotector robot cast, 0 = Contra: Hard Corps cast */
+
+void vdp_set_p2_recolor(int active, int char_id, int is_probotector) {
+    s_p2_recolor_active = active ? 1 : 0;
+    s_p2_recolor_char   = char_id & 3;
+    s_p2_recolor_probo  = is_probotector ? 1 : 0;
+}
+
+/* Hand-crafted authentic Sega Genesis 16-bit Player 2 twin palettes.
+ * Supports both Contra: Hard Corps (pal0) and Probotector (CX-1 on pal1, CX-2/3/4 on pal0). */
+static inline u32 recolor_p2_twin_idx(u32 orig_rgb, u8 cidx, int sh_level) {
+    u32 col = 0;
+    if (s_p2_recolor_probo) {
+        switch (s_p2_recolor_char) {
+            case 0: /* Probotector CX-1 (pal 1!): Emerald Cyber-Armor + Dark Gunmetal chassis */
+                switch (cidx) {
+                    case 0x0B: col = 0xFF005724u; break; /* Deep emerald armor shadow */
+                    case 0x0C: col = 0xFF009034u; break; /* Mid emerald armor */
+                    case 0x0D: col = 0xFF34CE57u; break; /* Bright emerald armor */
+                    case 0x0E: col = 0xFF90FFACu; break; /* Neon mint highlight */
+                    case 0x08: col = 0xFF343457u; break; /* Dark gunmetal chassis */
+                    case 0x09: col = 0xFF575774u; break; /* Mid gunmetal chassis */
+                    case 0x0A: col = 0xFF9090ACu; break; /* Light gunmetal highlight */
+                    default: return orig_rgb;            /* Keep visor/orange trim & outlines */
+                }
+                break;
+            case 1: /* Probotector CX-2 (pal 0): Electric Cobalt chassis + Golden armor crests/boots */
+                switch (cidx) {
+                    case 0x08: col = 0xFF003474u; break; /* Deep cobalt chassis */
+                    case 0x09: col = 0xFF0074CEu; break; /* Mid electric cobalt chassis */
+                    case 0x0A: col = 0xFF57ACFFu; break; /* Bright sky-blue highlight */
+                    case 0x0B: col = 0xFFAC7400u; break; /* Dark gold armor trim */
+                    case 0x0C: col = 0xFFFFCE34u; break; /* Bright gold crests/shoulders/boots */
+                    default: return orig_rgb;
+                }
+                break;
+            case 2: /* Probotector CX-3 Robo-Wolf (pal 0): Crimson-Steel Wolf + Gold shoulders + Cyan eye */
+                switch (cidx) {
+                    case 0x08: col = 0xFF570018u; break; /* Dark crimson-steel chassis */
+                    case 0x09: col = 0xFF902434u; break; /* Mid crimson-steel chassis */
+                    case 0x0A: col = 0xFFCE5768u; break; /* Light metallic rose-steel highlight */
+                    case 0x02: col = 0xFF745700u; break; /* Dark gold shoulder pads */
+                    case 0x03: col = 0xFFCE9000u; break; /* Mid gold shoulder pads */
+                    case 0x04: col = 0xFFFFCE57u; break; /* Bright gold shoulder highlight */
+                    case 0x0B: col = 0xFF0074ACu; break; /* Dark cyan toes/trim */
+                    case 0x0C: col = 0xFF34FFFFu; break; /* Glowing cyan eye/toes */
+                    default: return orig_rgb;
+                }
+                break;
+            case 3: /* Probotector CX-4 / Browny (pal 0): Golden Prototype Mecha + Electric Cyan eye */
+                switch (cidx) {
+                    case 0x08: col = 0xFF745700u; break; /* Dark metallic gold chassis */
+                    case 0x09: col = 0xFFCE9000u; break; /* Mid metallic gold chassis */
+                    case 0x0A: col = 0xFFFFCE57u; break; /* Bright metallic gold highlight */
+                    case 0x0B: col = 0xFF0074ACu; break; /* Dark cyan eye/trim */
+                    case 0x0C: col = 0xFF34FFFFu; break; /* Glowing electric cyan eye/trim */
+                    default: return orig_rgb;
+                }
+                break;
+            default:
+                return orig_rgb;
+        }
+    } else {
+        switch (s_p2_recolor_char) {
+            case 0: /* Ray: Classic Contra P2 Crimson Commando (Scarlet jacket + Navy pants, natural skin/jaw) */
+                switch (cidx) {
+                    case 0x02: col = 0xFF740000u; break; /* Dark crimson jacket */
+                    case 0x03: col = 0xFFCE3434u; break; /* Mid scarlet jacket */
+                    case 0x04: col = 0xFFFF9090u; break; /* Bright coral highlight */
+                    case 0x05: col = 0xFF343457u; break; /* Dark tactical navy pants */
+                    case 0x06: col = 0xFF575790u; break; /* Mid tactical navy pants */
+                    default: return orig_rgb;            /* Keep 0x07 jaw shadow, 0x0D/0x0E skin, 0x08..0x0A gun/boots */
+                }
+                break;
+            case 1: /* Sheena: Electric Cobalt Spec-Ops (Blue tactical suit & boots + Gold headband, natural skin/hair) */
+                switch (cidx) {
+                    case 0x08: col = 0xFF003474u; break; /* Deep cobalt suit shadow */
+                    case 0x09: col = 0xFF0074CEu; break; /* Mid electric cobalt suit */
+                    case 0x0A: col = 0xFF57ACFFu; break; /* Bright sky-blue suit highlight */
+                    case 0x0B: col = 0xFFAC7400u; break; /* Dark gold headband/accents */
+                    case 0x0C: col = 0xFFFFCE34u; break; /* Bright gold headband/accents */
+                    default: return orig_rgb;            /* Keep 0x0D/0x0E skin & blonde hair, 0x01 black, 0x0F white */
+                }
+                break;
+            case 2: /* Fang: Arctic Silver-White Wolf + Crimson Red pants + Steel cyber-arms */
+                switch (cidx) {
+                    case 0x02: col = 0xFF740000u; break; /* Dark crimson pants */
+                    case 0x03: col = 0xFFCE3434u; break; /* Mid crimson pants */
+                    case 0x04: col = 0xFFFF9090u; break; /* Bright crimson pants highlight */
+                    case 0x05: col = 0xFF343457u; break; /* Dark cool slate wolf fur shadow */
+                    case 0x06: col = 0xFF575774u; break; /* Mid cool slate wolf fur */
+                    case 0x07: col = 0xFF747490u; break; /* Cool silver-gray wolf fur */
+                    case 0x0D: col = 0xFF90ACACu; break; /* Light arctic silver wolf fur */
+                    case 0x0E: col = 0xFFCEEFEFu; break; /* Bright arctic white-silver fur */
+                    case 0x0B: col = 0xFF0074ACu; break; /* Electric cyan visor/trim */
+                    case 0x0C: col = 0xFF34CEFFu; break; /* Bright cyan visor/trim */
+                    default: return orig_rgb;            /* Keep 0x08..0x0A crisp steel cyber-arms & boots */
+                }
+                break;
+            case 3: /* Browny: Golden Prototype Mecha CX-2 (Metallic Gold chassis + Electric Cyan eye/trim) */
+                switch (cidx) {
+                    case 0x08: col = 0xFF745700u; break; /* Dark metallic gold chassis */
+                    case 0x09: col = 0xFFCE9000u; break; /* Mid metallic gold chassis */
+                    case 0x0A: col = 0xFFFFCE57u; break; /* Bright metallic gold highlight */
+                    case 0x02: col = 0xFF005774u; break; /* Keep teal joints crisp */
+                    case 0x03: col = 0xFF0090ACu; break;
+                    case 0x0B: col = 0xFF0074ACu; break; /* Dark cyan eye/trim */
+                    case 0x0C: col = 0xFF34FFFFu; break; /* Glowing electric cyan eye/trim */
+                    default: return orig_rgb;
+                }
+                break;
+            default:
+                return orig_rgb;
+        }
+    }
+    if (sh_level == 0) {
+        u32 r = ((col >> 16) & 0xFFu) >> 1;
+        u32 g = ((col >> 8)  & 0xFFu) >> 1;
+        u32 b = (col         & 0xFFu) >> 1;
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+    if (sh_level == 2) {
+        u32 r = (((col >> 16) & 0xFFu) + 255u) >> 1;
+        u32 g = (((col >> 8)  & 0xFFu) + 255u) >> 1;
+        u32 b = ((col         & 0xFFu) + 255u) >> 1;
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+    return col;
+}
+
 void vdp_rebuild_cram_lut(VDP *v) {
     for (int i = 0; i < 64; i++) {
         vdp_update_color(v, i);
@@ -329,8 +461,10 @@ void vdp_render_scanline(VDP *v, int line) {
     u8  pix_col[FB_MAX_W];
     u8  pix_prio[FB_MAX_W];  /* 0=bg, 1=B low, 2=A low, 3=B high, 4=A high */
     u8  pix_sh[FB_MAX_W];    /* 0=shadow, 1=normal, 2=highlight (when sh_mode) */
+    u8  pix_p2[FB_MAX_W];    /* 1 if pixel belongs to recolored P2 twin sprite or P2 HUD portrait */
 
     for (int fx = 0; fx < fb_w; fx++) {
+        pix_p2[fx] = 0;
         int gx = fx - side_pad; /* Genesis screen coordinate: 0..std_w-1 is classic viewport */
         if (!extend_ws && (gx < 0 || gx >= std_w)) {
             pix_col[fx] = bg_col;
@@ -411,6 +545,12 @@ void vdp_render_scanline(VDP *v, int line) {
             if (ap >= prio) {
                 col = a_col;
                 prio = ap;
+                if (s_p2_recolor_active && in_win) {
+                    int wt = a_ent & 0x07FF;
+                    if (wt >= 0x070 && wt < 0x080 && (a_ent & 0x6000u) == 0u) {
+                        pix_p2[fx] = 1u;
+                    }
+                }
             }
         }
         pix_col[fx] = col;
@@ -517,6 +657,9 @@ void vdp_render_scanline(VDP *v, int line) {
                     /* Sprite beats Plane A/B if sprite is high priority, or underlying pixel is low priority */
                     if (spr_hi || pix_prio[fx] < 3) {
                         pix_col[fx] = full_col;
+                        /* P2 body sprites live in VRAM tiles 0x030..0x04F (pal 1 for Probotector CX-1, pal 0 for all others) */
+                        int p2_pal = (s_p2_recolor_probo && s_p2_recolor_char == 0) ? 0x10 : 0x00;
+                        pix_p2[fx] = (s_p2_recolor_active && pal == p2_pal && tile >= 0x030 && tile < 0x050) ? 1u : 0u;
                         if (sh_mode) {
                             if (cidx == 14) {
                                 pix_sh[fx] = 1; /* Normal brightness always */
@@ -537,11 +680,13 @@ void vdp_render_scanline(VDP *v, int line) {
     /* Convert palette indices to XRGB8888 output pixels */
     if (sh_mode) {
         for (int fx = 0; fx < fb_w; fx++) {
-            out[fx] = v->cram_rgb[pix_sh[fx]][pix_col[fx]];
+            u32 c = v->cram_rgb[pix_sh[fx]][pix_col[fx]];
+            out[fx] = pix_p2[fx] ? recolor_p2_twin_idx(c, pix_col[fx] & 0x0Fu, pix_sh[fx]) : c;
         }
     } else {
         for (int fx = 0; fx < fb_w; fx++) {
-            out[fx] = v->cram_rgb[1][pix_col[fx]];
+            u32 c = v->cram_rgb[1][pix_col[fx]];
+            out[fx] = pix_p2[fx] ? recolor_p2_twin_idx(c, pix_col[fx] & 0x0Fu, 1) : c;
         }
     }
 }

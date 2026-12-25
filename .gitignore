@@ -15,12 +15,13 @@ saves/
 *.ksv
 *.ini
 
-# Sega Genesis / Mega Drive ROM dumps (never commit copyrighted ROMs!)
+# Sega Genesis / Mega Drive ROM dumps & patches (never commit copyrighted ROMs!)
 *.gen
 *.md
 *.bin
 *.smd
 *.rom
+*.ips
 !README.md
 !*.MD
 
