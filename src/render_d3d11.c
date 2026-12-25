@@ -24,6 +24,8 @@ static ID3D11PixelShader      *s_ps_ui = NULL;
 static ID3D11Buffer           *s_cb = NULL;
 static ID3D11Texture2D        *s_game_tex = NULL;
 static ID3D11ShaderResourceView *s_game_srv = NULL;
+static int                     s_game_tex_w = 0;
+static int                     s_game_tex_h = 0;
 static ID3D11Texture2D        *s_ui_tex = NULL;
 static ID3D11ShaderResourceView *s_ui_srv = NULL;
 static ID3D11SamplerState     *s_samp_linear = NULL;
@@ -167,6 +169,8 @@ int render_init(HWND hwnd, int width, int height) {
     td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_game_tex);
     ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_game_tex, NULL, &s_game_srv);
+    s_game_tex_w = FB_MAX_W;
+    s_game_tex_h = FB_MAX_H;
 
     /* Dynamic UI overlay texture (640x360 crisp 16:9 HUD) */
     td.Width = UI_TEX_W;
@@ -209,6 +213,31 @@ void render_resize(int width, int height) {
     create_rtv();
 }
 
+static int ensure_game_tex(int w, int h) {
+    if (s_game_tex && w <= s_game_tex_w && h <= s_game_tex_h) return 1;
+    if (s_game_srv) { ID3D11ShaderResourceView_Release(s_game_srv); s_game_srv = NULL; }
+    if (s_game_tex) { ID3D11Texture2D_Release(s_game_tex); s_game_tex = NULL; }
+    s_game_tex_w = 0;
+    s_game_tex_h = 0;
+
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DYNAMIC;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_game_tex))) return 0;
+    if (FAILED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_game_tex, NULL, &s_game_srv))) return 0;
+    s_game_tex_w = w;
+    s_game_tex_h = h;
+    return 1;
+}
+
 void render_shutdown(void) {
     if (s_blend_alpha) { ID3D11BlendState_Release(s_blend_alpha); s_blend_alpha = NULL; }
     if (s_samp_point)  { ID3D11SamplerState_Release(s_samp_point); s_samp_point = NULL; }
@@ -217,6 +246,8 @@ void render_shutdown(void) {
     if (s_ui_tex)      { ID3D11Texture2D_Release(s_ui_tex); s_ui_tex = NULL; }
     if (s_game_srv)    { ID3D11ShaderResourceView_Release(s_game_srv); s_game_srv = NULL; }
     if (s_game_tex)    { ID3D11Texture2D_Release(s_game_tex); s_game_tex = NULL; }
+    s_game_tex_w = 0;
+    s_game_tex_h = 0;
     if (s_cb)          { ID3D11Buffer_Release(s_cb); s_cb = NULL; }
     if (s_ps_ui)       { ID3D11PixelShader_Release(s_ps_ui); s_ps_ui = NULL; }
     if (s_ps_game)     { ID3D11PixelShader_Release(s_ps_game); s_ps_game = NULL; }
@@ -247,12 +278,13 @@ static void update_cb(const ShaderCB *cb) {
 }
 
 void render_frame(
-    const u32 *game_fb, int game_w, int game_h, int game_stride,
+    const u32 *game_fb, int game_w, int game_h, int game_stride, int base_game_h,
     const u32 *ui_fb, int ui_visible,
     AspectMode aspect, VideoFilter filter, int vsync
 ) {
     if (!s_ctx || !s_rtv) return;
 
+    if (!ensure_game_tex(game_w, game_h)) return;
     upload_tex(s_game_tex, game_fb, game_w, game_h, game_stride);
 
     float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -281,10 +313,10 @@ void render_frame(
     }
 
     ShaderCB cb;
-    cb.uv_scale[0] = (float)game_w / (float)FB_MAX_W;
-    cb.uv_scale[1] = (float)game_h / (float)FB_MAX_H;
-    cb.tex_size[0] = (float)FB_MAX_W;
-    cb.tex_size[1] = (float)FB_MAX_H;
+    cb.uv_scale[0] = (float)game_w / (float)s_game_tex_w;
+    cb.uv_scale[1] = (float)game_h / (float)s_game_tex_h;
+    cb.tex_size[0] = (float)s_game_tex_w;
+    cb.tex_size[1] = (float)s_game_tex_h;
     cb.dst_rect[0] = -sx;
     cb.dst_rect[1] =  sy;
     cb.dst_rect[2] =  sx;
@@ -292,7 +324,7 @@ void render_frame(
     cb.out_size[0] = (float)s_vp_w;
     cb.out_size[1] = (float)s_vp_h;
     cb.filter_mode = (float)filter;
-    cb.game_h      = (float)game_h;
+    cb.game_h      = (float)(base_game_h > 0 ? base_game_h : game_h);
     update_cb(&cb);
 
     ID3D11SamplerState *samps[2] = { s_samp_linear, s_samp_point };

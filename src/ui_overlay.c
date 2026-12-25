@@ -2,6 +2,7 @@
 #include "savestate.h"
 #include "rom_loader.h"
 #include "retroachievements.h"
+#include "texpack.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -157,6 +158,7 @@ enum GameplayItems {
 
 enum VideoAudioItems {
     VI_RES = 0, VI_FULLSCREEN, VI_ASPECT, VI_FILTER,
+    VI_SMOOTH_RASTER, VI_TEX_PACK, VI_DUMP_TILES,
     VI_AUDIO_MODE, VI_GUNFIRE_SFX, VI_VOLUME, VI_HUD, VI_COUNT
 };
 
@@ -820,6 +822,37 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
             case VI_FILTER:
                 cfg->filter = (VideoFilter)(((int)cfg->filter + 3 + step) % 3);
                 return UI_ACT_SAVE_CONFIG;
+            case VI_SMOOTH_RASTER:
+                cfg->smooth_raster ^= 1;
+                return UI_ACT_APPLY_VIDEO;
+            case VI_TEX_PACK: {
+                int npacks = texpack_rescan_packs();
+                if (npacks <= 0) {
+                    cfg->tex_pack[0] = '\0';
+                    return UI_ACT_APPLY_TEXPACK;
+                }
+                int cur = -1;
+                if (cfg->tex_pack[0]) {
+                    for (int pi = 0; pi < npacks; pi++) {
+                        if (_stricmp(cfg->tex_pack, texpack_get_pack_name(pi)) == 0) {
+                            cur = pi;
+                            break;
+                        }
+                    }
+                }
+                int total = npacks + 1; /* 0 = OFF, 1..npacks = packs */
+                int pos = cur + 1;
+                pos = (pos + total + step) % total;
+                if (pos == 0) {
+                    cfg->tex_pack[0] = '\0';
+                } else {
+                    snprintf(cfg->tex_pack, sizeof(cfg->tex_pack), "%s", texpack_get_pack_name(pos - 1));
+                }
+                return UI_ACT_APPLY_TEXPACK;
+            }
+            case VI_DUMP_TILES:
+                cfg->dump_tiles ^= 1;
+                return UI_ACT_APPLY_TEXPACK;
             case VI_AUDIO_MODE:
                 cfg->audio_mono ^= 1;
                 return UI_ACT_SAVE_CONFIG;
@@ -1118,7 +1151,7 @@ UIAction ui_handle_menu_mouse(UIState *ui, AppConfig *cfg, const Netplay *np,
 
     /* Standard full-width tab rows */
     int cnt = tab_item_count(ui->tab);
-    int row_h = (cnt >= 9) ? 22 : 25;
+    int row_h = (cnt >= 11) ? 20 : ((cnt >= 9) ? 22 : 25);
     int y0 = (cnt >= 9) ? 58 : 62;
     if (ux >= 26 && ux < 614) {
         for (int i = 0; i < cnt; i++) {
@@ -1236,6 +1269,18 @@ static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, co
             case VI_FILTER:
                 *l1 = "Sharp Bilinear, Nearest Pixel, or CRT Scanlines.";
                 *l2 = "Applies immediately in hardware D3D11 shader.";
+                break;
+            case VI_SMOOTH_RASTER:
+                *l1 = "Subpixel smoothing for 2-cell VScroll boss seams & HScroll tilts.";
+                *l2 = "Erases 16px vertical staircase steps on Noiman Cascade & bosses.";
+                break;
+            case VI_TEX_PACK:
+                *l1 = "Load custom 1x/2x/4x PNG pack from textures\\<pack_name>\\.";
+                *l2 = "Auto-rescans subfolders when cycling with Left/Right/Enter.";
+                break;
+            case VI_DUMP_TILES:
+                *l1 = "Saves seen 8x8 tiles to textures\\dump\\<hash>_<pal>.png.";
+                *l2 = "Copy into textures\\MyPack\\ and upscale 2x/4x to replace.";
                 break;
             case VI_AUDIO_MODE:
                 *l1 = "Toggle YM2612 + PSG Stereo / Mono output (Key: F9).";
@@ -1612,8 +1657,17 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
         snprintf(lbl[VI_RES],         40, "RESOLUTION");       snprintf(val[VI_RES],         48, "< %s >", g_res_presets[cfg->res_index].label);
         snprintf(lbl[VI_FULLSCREEN],  40, "DISPLAY MODE");     snprintf(val[VI_FULLSCREEN],  48, "< %s >", cfg->fullscreen ? "FULLSCREEN" : "WINDOWED");
         snprintf(lbl[VI_ASPECT],      40, "ASPECT RATIO");     snprintf(val[VI_ASPECT],      48, "< %s >", cfg->aspect == ASPECT_CLASSIC_4_3 ? "4:3 CLASSIC" : "16:9 FULL");
-        snprintf(lbl[VI_FILTER],      40, "VIDEO FILTER");     snprintf(val[VI_FILTER],      48, "< %s >", s_filter_names[cfg->filter]);
-        snprintf(lbl[VI_AUDIO_MODE],  40, "AUDIO CHANNELS");   snprintf(val[VI_AUDIO_MODE],  48, "< %s >", cfg->audio_mono ? "MONO" : "STEREO");
+        snprintf(lbl[VI_FILTER],        40, "VIDEO FILTER");     snprintf(val[VI_FILTER],        48, "< %s >", s_filter_names[cfg->filter]);
+        snprintf(lbl[VI_SMOOTH_RASTER], 40, "SMOOTH RASTER 3D"); snprintf(val[VI_SMOOTH_RASTER], 48, "< %s >", cfg->smooth_raster ? "ON (2X)" : "OFF");
+        snprintf(lbl[VI_TEX_PACK],      40, "HD TEXTURE PACK");
+        if (cfg->tex_pack[0]) {
+            snprintf(val[VI_TEX_PACK], 48, "< %.24s (%d) >", cfg->tex_pack, texpack_get_loaded_count());
+        } else {
+            int npk = texpack_get_pack_count();
+            snprintf(val[VI_TEX_PACK], 48, npk > 0 ? "< OFF (%d FOUND) >" : "< OFF (NO PACKS) >", npk);
+        }
+        snprintf(lbl[VI_DUMP_TILES],    40, "DUMP TILES (PNG)"); snprintf(val[VI_DUMP_TILES],    48, cfg->dump_tiles ? "< ON (%d) >" : "< OFF >", texpack_get_dumped_count());
+        snprintf(lbl[VI_AUDIO_MODE],    40, "AUDIO CHANNELS");   snprintf(val[VI_AUDIO_MODE],    48, "< %s >", cfg->audio_mono ? "MONO" : "STEREO");
         snprintf(lbl[VI_GUNFIRE_SFX], 40, "GUNFIRE SFX");      snprintf(val[VI_GUNFIRE_SFX], 48, "< %s >", cfg->uninterrupted_gunfire ? "UNINTERRUPTED" : "ORIGINAL");
         snprintf(lbl[VI_VOLUME],      40, "MASTER VOLUME");    snprintf(val[VI_VOLUME],      48, "%d%%", cfg->volume);
         snprintf(lbl[VI_HUD],         40, "TOP FPS HUD");      snprintf(val[VI_HUD],         48, "< %s >", cfg->show_hud ? "ON" : "OFF");
@@ -1640,7 +1694,7 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
 
     draw_bevel_panel(fb, 20, 54, 600, 238, 0xFF0E131Cu, 0xFF4A5A70u, 0xFF070A0Fu, 1);
 
-    int row_h = (cnt >= 9) ? 22 : 25;
+    int row_h = (cnt >= 11) ? 20 : ((cnt >= 9) ? 22 : 25);
     int y0 = (cnt >= 9) ? 58 : 62;
     for (int i = 0; i < cnt; i++) {
         int ry = y0 + i * row_h;

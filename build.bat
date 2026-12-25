@@ -29,6 +29,7 @@ cl /nologo /O2 /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /DRC_CLIENT_SUPPORTS_HASH /
     src\render_d3d11.c ^
     src\ui_overlay.c ^
     src\retroachievements.c ^
+    src\texpack.c ^
     src\rcheevos\src\api\*.c ^
     src\rcheevos\src\client\*.c ^
     src\rcheevos\src\hash\*.c ^

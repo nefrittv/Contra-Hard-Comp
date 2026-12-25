@@ -24,7 +24,7 @@ void render_shutdown(void);
 void render_resize(int width, int height);
 
 void render_frame(
-    const u32 *game_fb, int game_w, int game_h, int game_stride,
+    const u32 *game_fb, int game_w, int game_h, int game_stride, int base_game_h,
     const u32 *ui_fb, int ui_visible,
     AspectMode aspect, VideoFilter filter, int vsync
 );

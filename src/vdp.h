@@ -55,4 +55,9 @@ void vdp_render_scanline(VDP *v, int line);
 void vdp_update_irq(Genesis *g);
 void vdp_set_p2_recolor(int active, int char_id, int is_probotector);
 
+/* External HD Texture Pack & Subpixel Raster Smoothing controls (kept outside struct VDP to preserve .ksv saves) */
+void       vdp_set_smooth_raster(int enabled);
+int        vdp_get_hd_scale(void);
+const u32 *vdp_get_present_fb(const VDP *v, int *out_w, int *out_h, int *out_stride, int *out_base_h);
+
 #endif /* MYGAME_VDP_H */

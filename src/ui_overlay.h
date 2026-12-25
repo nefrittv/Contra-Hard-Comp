@@ -93,6 +93,9 @@ typedef struct AppConfig {
     int           ra_popups;                   /* 0/1 In-game achievement popup alerts */
     int           gunslinger_mode;             /* 0/1 Experimental Gunslinger weapon randomizer */
     int           coloured_twins;              /* 0/1 Recolor P2 when 2P Same Char is ON */
+    int           smooth_raster;               /* 0/1 Subpixel 4x smoothing for per-line HScroll/3D boss effects */
+    int           dump_tiles;                  /* 0/1 Dump encountered tiles to textures/dump/ as PNG */
+    char          tex_pack[64];                /* Active HD texture pack subfolder in textures/ (empty = OFF) */
     char          ra_user[64];                 /* RetroAchievements username */
     char          ra_token[64];                /* RetroAchievements auth token (never stores password!) */
 } AppConfig;
@@ -134,6 +137,7 @@ typedef enum UIAction {
     UI_ACT_APPLY_VIDEO,
     UI_ACT_APPLY_GAMEPLAY,
     UI_ACT_APPLY_FUN,
+    UI_ACT_APPLY_TEXPACK,
     UI_ACT_SAVE_CONFIG,
     UI_ACT_ROM_INSERT,
     UI_ACT_ROM_EJECT,

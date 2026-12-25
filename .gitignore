@@ -12,6 +12,7 @@ build/
 # Local backups, user config & save states
 backup_pre_sfx/
 saves/
+textures/
 *.ksv
 *.ini
 

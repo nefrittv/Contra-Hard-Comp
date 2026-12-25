@@ -18,6 +18,7 @@
 #include "render_d3d11.h"
 #include "ui_overlay.h"
 #include "retroachievements.h"
+#include "texpack.h"
 
 /* Dynamic XInput loader so Contra Hard Comp.exe runs on any Windows 10/11 PC */
 typedef DWORD (WINAPI *PFN_XInputGetState)(DWORD, XINPUT_STATE *);
@@ -82,6 +83,9 @@ static void config_defaults(AppConfig *c) {
     c->ra_popups = 1;
     c->gunslinger_mode = 0;
     c->coloured_twins = 0;
+    c->smooth_raster = 0;
+    c->dump_tiles = 0;
+    c->tex_pack[0] = '\0';
     c->ra_user[0] = '\0';
     c->ra_token[0] = '\0';
     ui_set_default_keys(c);
@@ -136,6 +140,9 @@ static void config_load(AppConfig *c) {
         else if (strcmp(k, "ra_popups") == 0)   c->ra_popups = atoi(v) ? 1 : 0;
         else if (strcmp(k, "gunslinger") == 0)  c->gunslinger_mode = atoi(v) ? 1 : 0;
         else if (strcmp(k, "coloured_twins") == 0) c->coloured_twins = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "smooth_raster") == 0)  c->smooth_raster = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "dump_tiles") == 0)     c->dump_tiles = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "tex_pack") == 0)       snprintf(c->tex_pack, sizeof(c->tex_pack), "%s", v);
         else if (strcmp(k, "ra_user") == 0)     snprintf(c->ra_user, sizeof(c->ra_user), "%s", v);
         else if (strcmp(k, "ra_token") == 0)    snprintf(c->ra_token, sizeof(c->ra_token), "%s", v);
         else if (strncmp(k, "p1_key_", 7) == 0) {
@@ -196,6 +203,9 @@ static void config_save(const AppConfig *c) {
     fprintf(f, "ra_popups=%d\n", c->ra_popups);
     fprintf(f, "gunslinger=%d\n", c->gunslinger_mode);
     fprintf(f, "coloured_twins=%d\n", c->coloured_twins);
+    fprintf(f, "smooth_raster=%d\n", c->smooth_raster);
+    fprintf(f, "dump_tiles=%d\n", c->dump_tiles);
+    if (c->tex_pack[0]) fprintf(f, "tex_pack=%s\n", c->tex_pack);
     if (c->ra_user[0]) fprintf(f, "ra_user=%s\n", c->ra_user);
     if (c->ra_token[0]) fprintf(f, "ra_token=%s\n", c->ra_token);
     for (int i = 0; i < KEY_BIND_COUNT; i++) fprintf(f, "p1_key_%d=%d\n", i, c->keys_p1[i]);
@@ -244,6 +254,7 @@ static void apply_video_settings(void) {
     g_gen.vdp.widescreen_enable = 0;
     g_gen.vdp.no_sprite_limit   = (u8)g_cfg.no_sprite_limit;
     g_gen.uninterrupted_gunfire = (u8)g_cfg.uninterrupted_gunfire;
+    vdp_set_smooth_raster(g_cfg.smooth_raster);
     if (!g_hwnd) return;
 
     DWORD style = (DWORD)GetWindowLongPtrA(g_hwnd, GWL_STYLE);
@@ -417,6 +428,28 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
             config_save(&g_cfg);
             break;
+        case UI_ACT_APPLY_TEXPACK: {
+            texpack_set_dump_enabled(g_cfg.dump_tiles);
+            if (g_cfg.tex_pack[0]) {
+                int loaded = texpack_load_pack(g_cfg.tex_pack);
+                if (loaded > 0) {
+                    snprintf(msg, sizeof(msg), "PACK: %.24s (%d TILES, %dX)",
+                             g_cfg.tex_pack, loaded, texpack_get_max_scale());
+                } else {
+                    snprintf(msg, sizeof(msg), "NO VALID PNGS IN textures\\%.24s", g_cfg.tex_pack);
+                }
+                ui_toast(&g_ui, now_ms, msg);
+            } else {
+                texpack_load_pack(NULL);
+                if (g_cfg.dump_tiles) {
+                    ui_toast(&g_ui, now_ms, "TILE DUMPER ON -> textures\\dump\\");
+                } else {
+                    ui_toast(&g_ui, now_ms, "HD TEXTURE PACK OFF");
+                }
+            }
+            config_save(&g_cfg);
+            break;
+        }
         case UI_ACT_SAVE_CONFIG:
             config_save(&g_cfg);
             break;
@@ -1708,6 +1741,176 @@ static int run_twins_and_gunslinger_test(const char *out_dir) {
     return all_ok ? 0 : 1;
 }
 
+static void delete_dir_files_and_self(const char *dir) {
+    char pat[600];
+    snprintf(pat, sizeof(pat), "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            char p[640];
+            snprintf(p, sizeof(p), "%s\\%s", dir, fd.cFileName);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileA(p);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(dir);
+}
+
+static int run_texpack_selftest(void) {
+    Genesis *g = (Genesis *)calloc(1, sizeof(Genesis));
+    if (!g) return 1;
+    int all_ok = 1;
+
+    char tex_dir[560], dump_dir[580], pack_dir[580];
+    snprintf(tex_dir, sizeof(tex_dir), "%s\\textures", g_exe_dir);
+    snprintf(dump_dir, sizeof(dump_dir), "%s\\dump", tex_dir);
+    snprintf(pack_dir, sizeof(pack_dir), "%s\\_selftest_pack", tex_dir);
+    delete_dir_files_and_self(pack_dir);
+    delete_dir_files_and_self(dump_dir);
+
+    texpack_init(g_exe_dir);
+    vdp_set_smooth_raster(0);
+    texpack_set_dump_enabled(1);
+
+    genesis_init(g);
+    int nonbg_px = 0;
+    for (int f = 0; f < 950; f++) {
+        genesis_set_pad(g, 0, (f % 45 == 10 || f % 45 == 11) ? PAD_START : 0);
+        genesis_run_frame(g);
+        if (f >= 400 && (f % 10 == 0)) {
+            nonbg_px = 0;
+            u32 bgc = g->vdp.cram_rgb[1][g->vdp.regs[7] & 0x3Fu] & 0x00FFFFFFu;
+            int fw = (int)g->vdp.fb_width, fh = (int)g->vdp.fb_height;
+            for (int y = 0; y < fh; y++) {
+                for (int x = 0; x < fw; x++) {
+                    if ((g->vdp.framebuffer[y * FB_MAX_W + x] & 0x00FFFFFFu) != bgc) nonbg_px++;
+                }
+            }
+            if (nonbg_px > 4000) break;
+        }
+    }
+    int dumped = texpack_get_dumped_count();
+    int dump_ok = (dumped > 0);
+    printf("[%s] TexPack Tile Dump: dumped=%d PNGs to textures\\dump\\ (nonbg_px=%d sh_mode=%d disp=%d)\n",
+           dump_ok ? "PASS" : "FAIL", dumped, nonbg_px, (g->vdp.regs[12] & 0x08) != 0, (g->vdp.regs[1] & 0x40) != 0);
+    if (!dump_ok) all_ok = 0;
+
+    /* Replace every dumped PNG from this session with a 2x (16x16) magenta HD test tile,
+     * so tiles currently visible on the next frame are guaranteed to match! */
+    texpack_set_dump_enabled(0);
+    int replace_ok = 0;
+    int copied = 0;
+    CreateDirectoryA(tex_dir, NULL);
+    CreateDirectoryA(pack_dir, NULL);
+    u32 mag[16 * 16];
+    for (int i = 0; i < 16 * 16; i++) mag[i] = 0xFFFF00FFu;
+    char pat[620];
+    snprintf(pat, sizeof(pat), "%s\\*.png", dump_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char dst[660];
+            snprintf(dst, sizeof(dst), "%s\\%s", pack_dir, fd.cFileName);
+            if (texpack_save_bgra_png(dst, mag, 16, 16)) copied++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    if (copied > 0) {
+        int loaded = texpack_load_pack("_selftest_pack");
+        genesis_run_frame(g);
+        int ow = 0, oh = 0, ostr = 0, obh = 0;
+        const u32 *fb = vdp_get_present_fb(&g->vdp, &ow, &oh, &ostr, &obh);
+        int mag_px = 0;
+        for (int y = 0; y < oh; y++) {
+            for (int x = 0; x < ow; x++) {
+                u32 rgb = fb[y * ostr + x] & 0x00FFFFFFu;
+                u32 r = (rgb >> 16) & 0xFFu, gr = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
+                if (r > 100u && b > 100u && gr < 20u) mag_px++;
+            }
+        }
+        replace_ok = (loaded == copied && vdp_get_hd_scale() == 2 && ow == (int)g->vdp.fb_width * 2 && mag_px > 0);
+        printf("[%s] TexPack 2x HD Replacement: loaded=%d/%d scale=%d fb=%dx%d magenta_px=%d\n",
+               replace_ok ? "PASS" : "FAIL", loaded, copied, vdp_get_hd_scale(), ow, oh, mag_px);
+    }
+    if (!replace_ok) {
+        if (copied == 0) printf("[FAIL] TexPack 2x HD Replacement: no dumped PNG found\n");
+        all_ok = 0;
+    }
+
+    /* Verify 2x Smooth Raster mode (2-cell VScroll boss seams + HScroll tilts) + 300-frame benchmark */
+    texpack_load_pack(NULL);
+    vdp_set_smooth_raster(1);
+    LARGE_INTEGER fq, t0, t1;
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&t0);
+    for (int f = 0; f < 300; f++) {
+        genesis_run_frame(g);
+    }
+    QueryPerformanceCounter(&t1);
+    double avg_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart / 300.0;
+    int ow2 = 0, oh2 = 0, ostr2 = 0, obh2 = 0;
+    const u32 *fb2 = vdp_get_present_fb(&g->vdp, &ow2, &oh2, &ostr2, &obh2);
+    int smooth_ok = (fb2 != NULL && vdp_get_hd_scale() == 2 &&
+                     ow2 == (int)g->vdp.fb_width * 2 && oh2 == (int)g->vdp.fb_height * 2 &&
+                     avg_ms < 5.0);
+    printf("[%s] Smooth Raster 3D (2x HD): scale=%d fb=%dx%d base_h=%d avg_ms=%.2f (target <5.00)\n",
+           smooth_ok ? "PASS" : "FAIL", vdp_get_hd_scale(), ow2, oh2, obh2, avg_ms);
+    if (!smooth_ok) all_ok = 0;
+
+    /* Synthetic 2-cell VScroll seam test: verify a horizontal stripe bends smoothly INSIDE column 0 (x=0..15) */
+    {
+        VDP *tv = (VDP *)calloc(1, sizeof(VDP));
+        if (tv) {
+            vdp_reset(tv);
+            tv->regs[1]  = 0x40u; /* Display ON */
+            tv->regs[2]  = 0x30u; /* Plane A at 0xC000 */
+            tv->regs[4]  = 0x07u; /* Plane B at 0xE000 */
+            tv->regs[11] = 0x04u; /* 2-cell column VScroll */
+            tv->regs[12] = 0x81u; /* H40 320px */
+            tv->regs[16] = 0x01u; /* 64x32 tiles */
+            tv->cram[1]  = 0x0EEEu; /* White */
+            vdp_rebuild_cram_lut(tv);
+            /* Tile 1: solid row 0 of color 1 (1-pixel horizontal line) */
+            tv->vram[32] = 0x11; tv->vram[33] = 0x11; tv->vram[34] = 0x11; tv->vram[35] = 0x11;
+            /* Place tile 1 across row 10 of Plane B (y=80) */
+            for (int c = 0; c < 40; c++) {
+                u32 a = 0xE000u + (u32)((10 * 64 + c) * 2);
+                tv->vram[a] = 0x00; tv->vram[a + 1] = 0x01;
+            }
+            /* Apply steep 2-cell VScroll slope (8px per 16px column) */
+            tv->vsram[1] = 0; tv->vsram[3] = 8; tv->vsram[5] = 16;
+            vdp_set_smooth_raster(1);
+            vdp_begin_frame(tv);
+            for (int y = 60; y < 90; y++) vdp_render_scanline(tv, y);
+            int sw = 0, sh = 0, sstr = 0, sbh = 0;
+            const u32 *sfb = vdp_get_present_fb(tv, &sw, &sh, &sstr, &sbh);
+            int y_x0 = -1, y_x8 = -1, y_x15 = -1;
+            for (int hy = 120; hy < 179; hy++) {
+                if (y_x0 < 0  && (sfb[hy * sstr + 0]  & 0xFFFFFFu) == 0xFFFFFFu) y_x0  = hy;
+                if (y_x8 < 0  && (sfb[hy * sstr + 16] & 0xFFFFFFu) == 0xFFFFFFu) y_x8  = hy;
+                if (y_x15 < 0 && (sfb[hy * sstr + 30] & 0xFFFFFFu) == 0xFFFFFFu) y_x15 = hy;
+            }
+            int vscroll_ok = (y_x0 >= 0 && y_x8 >= 0 && y_x15 >= 0 && y_x8 < y_x0 && y_x15 < y_x8);
+            printf("[%s] Smooth 2-Cell VScroll Slope: y(x=0)=%d y(x=8)=%d y(x=15)=%d\n",
+                   vscroll_ok ? "PASS" : "FAIL", y_x0, y_x8, y_x15);
+            if (!vscroll_ok) all_ok = 0;
+            free(tv);
+        }
+    }
+
+    vdp_set_smooth_raster(0);
+    texpack_shutdown();
+    delete_dir_files_and_self(pack_dir);
+    delete_dir_files_and_self(dump_dir);
+    RemoveDirectoryA(tex_dir); /* only succeeds if empty */
+    free(g);
+    return all_ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     char cli_rom_full[512] = "";
     char dump_ui_dir[512] = "";
@@ -1718,6 +1921,7 @@ int main(int argc, char **argv) {
     int  do_audio_diag = 0;
     int  do_test_mods = 0;
     int  do_dump_twins = 0;
+    int  do_test_texpack = 0;
 
     GetCurrentDirectoryA((DWORD)sizeof(g_orig_cwd), g_orig_cwd);
     get_exe_dir(g_exe_dir, sizeof(g_exe_dir));
@@ -1735,6 +1939,8 @@ int main(int argc, char **argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 snprintf(dump_twins_dir, sizeof(dump_twins_dir), "%s", argv[++i]);
             }
+        } else if (strcmp(argv[i], "--test-texpack") == 0) {
+            do_test_texpack = 1;
         } else if (strcmp(argv[i], "--dump-launcher") == 0 && i + 1 < argc) {
             snprintf(dump_ui_dir, sizeof(dump_ui_dir), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--headless-test") == 0) {
@@ -1757,7 +1963,7 @@ int main(int argc, char **argv) {
     /* Keep Contra Hard Comp.ini and saves/ neatly next to Contra Hard Comp.exe */
     SetCurrentDirectoryA(g_exe_dir);
 
-    if (do_headless || do_audio_diag || do_test_mods || do_dump_twins) {
+    if (do_headless || do_audio_diag || do_test_mods || do_dump_twins || do_test_texpack) {
         char err[256] = "";
         int loaded = 0;
         if (cli_rom_full[0]) {
@@ -1775,6 +1981,7 @@ int main(int argc, char **argv) {
         if (do_audio_diag) return run_audio_diag();
         if (do_test_mods) return run_mods_test(test_mods_dir);
         if (do_dump_twins) return run_twins_and_gunslinger_test(dump_twins_dir);
+        if (do_test_texpack) return run_texpack_selftest();
         int rc = run_headless_test(headless_frames);
         /* Also test Cartridge Eject -> Empty -> Re-Insert lifecycle */
         char saved_path[512];
@@ -1798,6 +2005,10 @@ int main(int argc, char **argv) {
     netplay_init(&g_net);
     ui_init(&g_ui);
     audio_init(44100);
+    texpack_init(g_exe_dir);
+    vdp_set_smooth_raster(g_cfg.smooth_raster);
+    if (g_cfg.tex_pack[0]) texpack_load_pack(g_cfg.tex_pack);
+    texpack_set_dump_enabled(g_cfg.dump_tiles);
     ra_init();
     ra_set_enabled(g_cfg.ra_enabled);
     if (g_cfg.ra_enabled && g_cfg.ra_user[0] && g_cfg.ra_token[0]) {
@@ -1922,13 +2133,16 @@ int main(int argc, char **argv) {
 
         g_ui.true_1p_mode = g_gen.true_1p_mode;
         int ui_vis = ui_render(&g_ui, &g_cfg, &g_net, rom_is_loaded(), g_rom_title_info, measured_fps, now_ms);
-        render_frame(
-            g_gen.vdp.framebuffer,
-            (int)g_gen.vdp.fb_width, (int)g_gen.vdp.fb_height, FB_MAX_W,
-            g_ui.pixels, ui_vis,
-            g_cfg.aspect, g_cfg.filter,
-            0
-        );
+        {
+            int gw = 0, gh = 0, gstride = 0, gbase_h = 0;
+            const u32 *gfb = vdp_get_present_fb(&g_gen.vdp, &gw, &gh, &gstride, &gbase_h);
+            render_frame(
+                gfb, gw, gh, gstride, gbase_h,
+                g_ui.pixels, ui_vis,
+                g_cfg.aspect, g_cfg.filter,
+                0
+            );
+        }
 
         for (;;) {
             QueryPerformanceCounter(&cur_t);
@@ -1957,6 +2171,7 @@ int main(int argc, char **argv) {
 
     config_save(&g_cfg);
     ra_shutdown();
+    texpack_shutdown();
     netplay_shutdown(&g_net);
     audio_shutdown();
     render_shutdown();

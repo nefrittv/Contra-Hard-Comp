@@ -26,6 +26,8 @@
 - Native **Direct3D 11** presentation with selectable windowed resolutions from **1366×768 up to 4K (3840×2160)** and Borderless Fullscreen (`Alt+Enter`).
 - Custom HLSL shaders: **Sharp Bilinear**, **Pixel Nearest**, and **CRT Scanlines**.
 - **Classic 4:3** and **Stretch 16:9** aspect modes (`F4`), locked strictly to native **60 FPS** via high-precision QPC pacing.
+- **External HD Texture Packs (`textures/<pack>/`)**: Live PNG **Tile Dumper** (`textures/dump/<16-hex-tile>_<8-hex-pal>.png` + `HOW_TO_MAKE_A_PACK.txt`) and hot-swappable **`1× (8×8)`**, **`2× (16×16)`**, and **`4× (32×32)`** 32-bit RGBA PNG replacement packs powered by native Windows **WIC** (zero external DLLs, zero copyrighted assets bundled). Supports both exact-palette (`<tile>_<pal>.png`) and palette-independent (`<tile>.png`) replacements.
+- **Smooth Raster 3D (`OFF` / `ON (2X)`)**: Universal subpixel smoothing for both Sega Genesis **2-cell column VScroll** (smoothing 16-pixel vertical staircase seams on giant swaying bosses such as Noiman Cascade) and **per-line / 8-line HScroll** 2.5D tilts & waves, with a fast-path for non-shearing scanlines (~3 ms/frame, zero audio stutter).
 
 ### 3. Hardware-Exact Audio + Dedicated Uninterrupted Gunfire Synth
 - Sample-interleaved Z80 + integer **Yamaha YM2612 (OPN2)** (14-bit log-sin/exp tables, exact FM phase modulation & feedback, 64-rate EG, SSG-EG, LFO AM/PM, DAC Channel 6 PCM at 53,267 Hz resampled to 44.1 kHz) + **SN76489 PSG**.
