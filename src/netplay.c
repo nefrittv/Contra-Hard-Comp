@@ -20,7 +20,8 @@ enum {
     PKT_DISCOVER    = 9,
     PKT_DISCOVER_OK = 10,
     PKT_PUNCH       = 11,
-    PKT_P2P_ADDR    = 12
+    PKT_P2P_ADDR    = 12,
+    PKT_RULES       = 13
 };
 
 #pragma pack(push, 1)
@@ -75,6 +76,11 @@ typedef struct PktP2PAddr {
     u32 ext_ip_net;
     u16 ext_port_host;
 } PktP2PAddr;
+
+typedef struct PktRules {
+    PktHeader       h;
+    NetSessionRules rules;
+} PktRules;
 #pragma pack(pop)
 
 /* Redundant always-on public MQTT 3.1.1 TCP relays (port 1883, works behind ALL CGNATs/countries!) */
@@ -556,6 +562,9 @@ void netplay_disconnect(Netplay *np) {
     np->ping_ms = 0;
     np->stun_ok = 0;
     np->my_p2p_code[0] = '\0';
+    np->has_host_rules = 0;
+    np->rules_updated_toast = 0;
+    memset(&np->host_rules, 0, sizeof(np->host_rules));
     memset(np->local_ring, 0, sizeof(np->local_ring));
     memset(np->remote_ring, 0, sizeof(np->remote_ring));
     snprintf(np->status_msg, sizeof(np->status_msg), "Offline");
@@ -758,9 +767,41 @@ void netplay_send_discovery(Netplay *np) {
     snprintf(np->status_msg, sizeof(np->status_msg), "LAN: Scanning...");
 }
 
+void netplay_apply_host_rules_to_genesis(const Netplay *np, Genesis *g) {
+    if (!np || !np->has_host_rules || !g) return;
+    const NetSessionRules *r = &np->host_rules;
+    genesis_apply_gameplay_mods(g, r->jp_3hit_lifebar, r->jp_unlim_cont,
+                                r->starting_lives ? r->starting_lives : 3,
+                                r->same_char_2p, r->skip_cutscenes);
+    genesis_apply_fun_mods(g, r->gunslinger_mode, r->coloured_twins);
+    g->gunslinger_rolled = r->gunslinger_rolled ? 1u : 0u;
+    memcpy(g->gunslinger_map, r->gunslinger_map, sizeof(g->gunslinger_map));
+}
+
+void netplay_send_rules(Netplay *np, const Genesis *g) {
+    if (!np || !g || np->role != NET_HOST || np->state == NET_STATE_IDLE) return;
+    if (np->transport == NET_XPORT_UDP && !np->peer_valid) return;
+    PktRules pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.h.magic = NP_MAGIC;
+    pkt.h.type  = PKT_RULES;
+    pkt.rules.jp_3hit_lifebar   = g->jp_3hit_lifebar ? 1u : 0u;
+    pkt.rules.jp_unlim_cont     = g->jp_unlim_cont ? 1u : 0u;
+    pkt.rules.starting_lives    = g->starting_lives ? g->starting_lives : 3u;
+    pkt.rules.same_char_2p      = g->same_char_2p ? 1u : 0u;
+    pkt.rules.skip_cutscenes    = g->skip_cutscenes ? 1u : 0u;
+    pkt.rules.gunslinger_mode   = g->gunslinger_mode ? 1u : 0u;
+    pkt.rules.coloured_twins    = g->coloured_twins ? 1u : 0u;
+    pkt.rules.gunslinger_rolled = g->gunslinger_rolled ? 1u : 0u;
+    memcpy(pkt.rules.gunslinger_map, g->gunslinger_map, sizeof(pkt.rules.gunslinger_map));
+    send_to_peer(np, &pkt, sizeof(pkt));
+}
+
 void netplay_trigger_resync(Netplay *np, const Genesis *g) {
     if (np->role != NET_HOST || !np->sync_buf) return;
     if (np->transport == NET_XPORT_UDP && !np->peer_valid) return;
+
+    netplay_send_rules(np, g);
 
     size_t sz = savestate_to_buffer(g, np->sync_buf, SAVESTATE_BUF_CAP);
     if (sz == 0) return;
@@ -915,6 +956,7 @@ static void handle_game_packet(Netplay *np, Genesis *g, const u8 *buf, int n,
                     }
                     if (np->sync_rx_count >= np->sync_total_chunks) {
                         if (savestate_from_buffer(g, np->sync_buf, np->sync_total_size)) {
+                            netplay_apply_host_rules_to_genesis(np, g);
                             memset(np->local_ring, 0, sizeof(np->local_ring));
                             memset(np->remote_ring, 0, sizeof(np->remote_ring));
                             for (u32 i = 0; i < np->input_delay; i++) {
@@ -952,6 +994,7 @@ static void handle_game_packet(Netplay *np, Genesis *g, const u8 *buf, int n,
                 const PktStateAck *a = (const PktStateAck *)buf;
                 if (a->chunk_idx == 0xFFFFFFFFu) {
                     np->state = NET_STATE_CONNECTED;
+                    netplay_send_rules(np, g);
                     snprintf(np->status_msg, sizeof(np->status_msg),
                              np->transport == NET_XPORT_RELAY
                              ? (np->p2p_upgraded ? "ONLINE P2P (P1)" : "ONLINE RELAY (P1)")
@@ -1012,6 +1055,16 @@ static void handle_game_packet(Netplay *np, Genesis *g, const u8 *buf, int n,
                 if (now_ms >= p->timestamp_ms) {
                     np->ping_ms = now_ms - p->timestamp_ms;
                 }
+            }
+            break;
+
+        case PKT_RULES:
+            if (np->role == NET_CLIENT && n >= (int)sizeof(PktRules)) {
+                const PktRules *pr = (const PktRules *)buf;
+                np->host_rules = pr->rules;
+                np->has_host_rules = 1;
+                np->rules_updated_toast = 1;
+                netplay_apply_host_rules_to_genesis(np, g);
             }
             break;
     }

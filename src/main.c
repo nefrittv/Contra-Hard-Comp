@@ -419,13 +419,17 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             config_save(&g_cfg);
             break;
         case UI_ACT_APPLY_GAMEPLAY:
+            if (g_net.role == NET_CLIENT && g_net.state != NET_STATE_IDLE) break;
             genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
                                         g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
             genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
+            if (g_net.role == NET_HOST && g_net.state != NET_STATE_IDLE) netplay_send_rules(&g_net, &g_gen);
             config_save(&g_cfg);
             break;
         case UI_ACT_APPLY_FUN:
+            if (g_net.role == NET_CLIENT && g_net.state != NET_STATE_IDLE) break;
             genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
+            if (g_net.role == NET_HOST && g_net.state != NET_STATE_IDLE) netplay_send_rules(&g_net, &g_gen);
             config_save(&g_cfg);
             break;
         case UI_ACT_APPLY_TEXPACK: {
@@ -549,6 +553,9 @@ static void execute_ui_action(UIAction act, u32 now_ms) {
             break;
         case UI_ACT_LAN_DISCONNECT:
             netplay_disconnect(&g_net);
+            genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
+                                        g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
+            genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
             ui_toast(&g_ui, now_ms, "NETWORK DISCONNECTED");
             break;
         case UI_ACT_RA_TOGGLE:
@@ -1911,6 +1918,144 @@ static int run_texpack_selftest(void) {
     return all_ok ? 0 : 1;
 }
 
+static int run_netplay_sfx_test(void) {
+    Genesis *host = (Genesis *)calloc(1, sizeof(Genesis));
+    Genesis *cli  = (Genesis *)calloc(1, sizeof(Genesis));
+    u8 *buf = (u8 *)malloc(SAVESTATE_BUF_CAP);
+    if (!host || !cli || !buf) { free(host); free(cli); free(buf); return 1; }
+    int all_ok = 1;
+
+    /* 1. Boot Host into Stage 1 with custom rules & rolled Gunslinger map */
+    genesis_init(host);
+    genesis_apply_gameplay_mods(host, 1, 1, 5, 1, 1);
+    genesis_apply_fun_mods(host, 1, 1);
+    host->gunslinger_rolled = 1;
+    for (int p = 0; p < 2; p++)
+        for (int s = 0; s < 4; s++)
+            host->gunslinger_map[p][s] = (u8)(p * 4 + s);
+
+    int stage_f = -1;
+    for (int f = 0; f < 4500; f++) {
+        u16 pad = 0;
+        u16 p1_obj = (u16)(((u16)host->ram[0xD700u] << 8) | host->ram[0xD701u]);
+        u8 hud = host->ram[0xA086u];
+        int playable = (p1_obj != 0u && (hud == 3u || hud == 6u));
+        if (!playable && (f % 35 == 10 || f % 35 == 11)) pad = PAD_START | PAD_B | PAD_C;
+        else if (playable && stage_f < 0) stage_f = f;
+        genesis_set_pad(host, 0, pad);
+        genesis_run_frame(host);
+        if (stage_f >= 0 && f >= stage_f + 160) break;
+    }
+
+    size_t sz = savestate_to_buffer(host, buf, SAVESTATE_BUF_CAP);
+    if (sz == 0) { printf("[FAIL] savestate_to_buffer failed\n"); free(host); free(cli); free(buf); return 1; }
+
+    /* 2. Simulate Player 2 joining mid-stage on a brand-new Genesis instance (has_driver_image == 0!) */
+    genesis_init(cli);
+    cli->uninterrupted_gunfire = 1;
+    int load_ok = savestate_from_buffer(cli, buf, sz);
+    cli->sfx.shots_routed = 0;
+    int peak_sfx = 0;
+    /* Route real player gunfire SFX command (0x25 = Ray Machine Gun) directly through bus_write8
+     * (simulating the 68k firing on P2's fresh client immediately after receiving Host's state!) */
+    cli->z80.bus_req = 1;
+    cli->z80.reset_line = 0;
+    bus_write8(cli, 0xA01E00u, 0x25u);
+    cli->z80.bus_req = 0;
+    for (int f = 0; f < 30; f++) {
+        genesis_set_pad(cli, 0, (f % 8 < 4) ? PAD_B : 0);
+        genesis_run_frame(cli);
+        for (int s = 0; s < AUDIO_SAMPLES_PER_FRAME; s++) {
+            s16 syml, symr;
+            ym2612_sample(&cli->sfx.ym, &syml, &symr);
+            s16 spsg = psg_sample(&cli->sfx.psg);
+            int al = abs((int)syml + (int)spsg);
+            int ar = abs((int)symr + (int)spsg);
+            if (al > peak_sfx) peak_sfx = al;
+            if (ar > peak_sfx) peak_sfx = ar;
+        }
+        if (f == 12) {
+            cli->z80.bus_req = 1;
+            bus_write8(cli, 0xA01E00u, 0x25u);
+            cli->z80.bus_req = 0;
+        }
+    }
+    int sfx_ok = (load_ok && cli->sfx.active && cli->sfx.shots_routed > 0 &&
+                  peak_sfx > 500 && cli->sfx.z80.ram[0x1E00] == 0);
+    printf("[%s] P2 Post-Sync Gunfire SFX (cold join): loaded=%d active=%d routed=%u peak=%d zpc=0x%04X mbox=0x%02X (target >500)\n",
+           sfx_ok ? "PASS" : "FAIL", load_ok, cli->sfx.active, cli->sfx.shots_routed, peak_sfx,
+           cli->sfx.z80.pc, cli->sfx.z80.ram[0x1E00]);
+    if (!sfx_ok) all_ok = 0;
+
+    /* 2b. Simulate Player 2 joining mid-stage after booting the ROM locally (has_driver_image == 1) */
+    genesis_init(cli);
+    cli->uninterrupted_gunfire = 1;
+    for (int f = 0; f < 120; f++) {
+        genesis_run_frame(cli);
+    }
+    int load_ok2 = savestate_from_buffer(cli, buf, sz);
+    cli->sfx.shots_routed = 0;
+    int peak_sfx2 = 0;
+    cli->z80.bus_req = 1;
+    cli->z80.reset_line = 0;
+    bus_write8(cli, 0xA01E00u, 0x25u);
+    cli->z80.bus_req = 0;
+    for (int f = 0; f < 30; f++) {
+        genesis_set_pad(cli, 0, (f % 8 < 4) ? PAD_B : 0);
+        genesis_run_frame(cli);
+        for (int s = 0; s < AUDIO_SAMPLES_PER_FRAME; s++) {
+            s16 syml, symr;
+            ym2612_sample(&cli->sfx.ym, &syml, &symr);
+            s16 spsg = psg_sample(&cli->sfx.psg);
+            int al = abs((int)syml + (int)spsg);
+            int ar = abs((int)symr + (int)spsg);
+            if (al > peak_sfx2) peak_sfx2 = al;
+            if (ar > peak_sfx2) peak_sfx2 = ar;
+        }
+        if (f == 12) {
+            cli->z80.bus_req = 1;
+            bus_write8(cli, 0xA01E00u, 0x25u);
+            cli->z80.bus_req = 0;
+        }
+    }
+    int sfx_ok2 = (load_ok2 && cli->sfx.active && cli->sfx.shots_routed > 0 &&
+                   peak_sfx2 > 500 && cli->sfx.z80.ram[0x1E00] == 0);
+    printf("[%s] P2 Post-Sync Gunfire SFX (warm join): loaded=%d active=%d routed=%u peak=%d zpc=0x%04X mbox=0x%02X (target >500)\n",
+           sfx_ok2 ? "PASS" : "FAIL", load_ok2, cli->sfx.active, cli->sfx.shots_routed, peak_sfx2,
+           cli->sfx.z80.pc, cli->sfx.z80.ram[0x1E00]);
+    if (!sfx_ok2) all_ok = 0;
+
+    /* 3. Verify Host -> Client session rules sync over local UDP loopback */
+    Netplay nh, nc;
+    netplay_init(&nh);
+    netplay_init(&nc);
+    int h_ok = netplay_start_host(&nh, 27991);
+    int c_ok = netplay_connect_client(&nc, "127.0.0.1", 27991);
+    for (int i = 0; i < 60 && !(nc.has_host_rules && nc.state == NET_STATE_CONNECTED); i++) {
+        u32 ms = timeGetTime();
+        netplay_poll(&nh, host, ms);
+        netplay_poll(&nc, cli, ms);
+        Sleep(10);
+    }
+    int rules_ok = (h_ok && c_ok && nc.has_host_rules &&
+                    cli->jp_3hit_lifebar == 1 && cli->jp_unlim_cont == 1 &&
+                    cli->starting_lives == 5 && cli->same_char_2p == 1 &&
+                    cli->gunslinger_mode == 1 && cli->coloured_twins == 1 &&
+                    memcmp(cli->gunslinger_map, host->gunslinger_map, 8) == 0);
+    printf("[%s] Host-Authoritative Rules Sync: h=%d c=%d has_rules=%d hp3=%u cont=%u lives=%u same=%u gun=%u twins=%u\n",
+           rules_ok ? "PASS" : "FAIL", h_ok, c_ok, nc.has_host_rules,
+           cli->jp_3hit_lifebar, cli->jp_unlim_cont, cli->starting_lives,
+           cli->same_char_2p, cli->gunslinger_mode, cli->coloured_twins);
+    if (!rules_ok) all_ok = 0;
+
+    netplay_shutdown(&nc);
+    netplay_shutdown(&nh);
+    free(buf);
+    free(cli);
+    free(host);
+    return all_ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     char cli_rom_full[512] = "";
     char dump_ui_dir[512] = "";
@@ -1922,6 +2067,7 @@ int main(int argc, char **argv) {
     int  do_test_mods = 0;
     int  do_dump_twins = 0;
     int  do_test_texpack = 0;
+    int  do_test_netplay_sfx = 0;
 
     GetCurrentDirectoryA((DWORD)sizeof(g_orig_cwd), g_orig_cwd);
     get_exe_dir(g_exe_dir, sizeof(g_exe_dir));
@@ -1941,6 +2087,8 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--test-texpack") == 0) {
             do_test_texpack = 1;
+        } else if (strcmp(argv[i], "--test-netplay-sfx") == 0) {
+            do_test_netplay_sfx = 1;
         } else if (strcmp(argv[i], "--dump-launcher") == 0 && i + 1 < argc) {
             snprintf(dump_ui_dir, sizeof(dump_ui_dir), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--headless-test") == 0) {
@@ -1963,7 +2111,7 @@ int main(int argc, char **argv) {
     /* Keep Contra Hard Comp.ini and saves/ neatly next to Contra Hard Comp.exe */
     SetCurrentDirectoryA(g_exe_dir);
 
-    if (do_headless || do_audio_diag || do_test_mods || do_dump_twins || do_test_texpack) {
+    if (do_headless || do_audio_diag || do_test_mods || do_dump_twins || do_test_texpack || do_test_netplay_sfx) {
         char err[256] = "";
         int loaded = 0;
         if (cli_rom_full[0]) {
@@ -1982,6 +2130,7 @@ int main(int argc, char **argv) {
         if (do_test_mods) return run_mods_test(test_mods_dir);
         if (do_dump_twins) return run_twins_and_gunslinger_test(dump_twins_dir);
         if (do_test_texpack) return run_texpack_selftest();
+        if (do_test_netplay_sfx) return run_netplay_sfx_test();
         int rc = run_headless_test(headless_frames);
         /* Also test Cartridge Eject -> Empty -> Re-Insert lifecycle */
         char saved_path[512];
@@ -2069,6 +2218,9 @@ int main(int argc, char **argv) {
     double fps_timer = 0.0;
     int    fps_frames = 0;
     double measured_fps = 60.0;
+    int    prev_net_role = NET_OFF;
+    u8     prev_gun_rolled = 0;
+    u8     prev_gun_map[2][4] = { {0} };
 
     MSG msg;
     while (g_running) {
@@ -2083,6 +2235,16 @@ int main(int argc, char **argv) {
         poll_gamepad_menu(now_ms);
         if (rom_is_loaded()) {
             netplay_poll(&g_net, &g_gen, now_ms);
+            if (g_net.rules_updated_toast) {
+                g_net.rules_updated_toast = 0;
+                ui_toast(&g_ui, now_ms, "HOST SESSION RULES APPLIED");
+            }
+            if (prev_net_role == NET_CLIENT && g_net.role == NET_OFF) {
+                genesis_apply_gameplay_mods(&g_gen, g_cfg.jp_3hit_lifebar, g_cfg.jp_unlim_cont,
+                                            g_cfg.starting_lives, g_cfg.same_char_2p, g_cfg.skip_cutscenes);
+                genesis_apply_fun_mods(&g_gen, g_cfg.gunslinger_mode, g_cfg.coloured_twins);
+            }
+            prev_net_role = (int)g_net.role;
 
             u16 p1 = poll_keyboard_map(g_cfg.keys_p1) | poll_gamepad(0, g_cfg.gp_port_p1);
             u16 p2 = poll_keyboard_map(g_cfg.keys_p2) | poll_gamepad(1, g_cfg.gp_port_p2);
@@ -2102,6 +2264,13 @@ int main(int argc, char **argv) {
                     genesis_set_pad(&g_gen, 0, out_p1);
                     genesis_set_pad(&g_gen, 1, out_p2);
                     genesis_run_frame(&g_gen);
+                    if (g_net.role == NET_HOST && g_net.state == NET_STATE_CONNECTED &&
+                        (g_gen.gunslinger_rolled != prev_gun_rolled ||
+                         memcmp(g_gen.gunslinger_map, prev_gun_map, sizeof(prev_gun_map)) != 0)) {
+                        prev_gun_rolled = g_gen.gunslinger_rolled;
+                        memcpy(prev_gun_map, g_gen.gunslinger_map, sizeof(prev_gun_map));
+                        netplay_send_rules(&g_net, &g_gen);
+                    }
                     ra_do_frame(&g_gen, now_ms);
                     audio_submit(g_gen.audio_buf, g_gen.audio_samples_ready, g_cfg.volume, g_cfg.audio_mono);
                     if (g_gen.open_client_menu_req) {

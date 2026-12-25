@@ -33,12 +33,15 @@ static void weapon_synth_reset(WeaponSynth *ws) {
 
 void genesis_sfx_reinit_from_z80(Genesis *g) {
     WeaponSynth *ws = &g->sfx;
-    if (ws->has_driver_image) {
+    if (g->z80.ram[0] != 0 || g->z80.ram[1] != 0) {
+        /* Always prefer the live Z80 RAM image (full 8KB — Konami driver boot init code lives at 0x1E90..0x1F8D!)
+         * so a stale TMSS dummy stub captured early during local boot never overrides Host's real sound driver. */
+        memcpy(ws->driver_image, g->z80.ram, Z80_RAM_SIZE);
+        ws->driver_image[0x1E00u] = 0;
+        ws->has_driver_image = 1;
         memcpy(ws->z80.ram, ws->driver_image, Z80_RAM_SIZE);
-    } else if (g->z80.ram[0] != 0 || g->z80.ram[1] != 0) {
-        /* Fallback when loading a Save State right at launch: copy driver code, clear work vars */
-        memcpy(ws->z80.ram, g->z80.ram, 0x1C00);
-        memset(ws->z80.ram + 0x1C00, 0, Z80_RAM_SIZE - 0x1C00);
+    } else if (ws->has_driver_image) {
+        memcpy(ws->z80.ram, ws->driver_image, Z80_RAM_SIZE);
     } else {
         ws->active = 0;
         return;
@@ -47,9 +50,24 @@ void genesis_sfx_reinit_from_z80(Genesis *g) {
     psg_reset(&ws->psg);
     ws->z80.reset_line = 0;
     ws->z80.bus_req = 0;
+    ws->z80.ram[0x1E00u] = 0;
     z80_reset(&ws->z80);
     ws->q_head = ws->q_tail = 0;
-    ws->active = 1;
+    ws->active = 0;
+
+    /* Warm up the shadow Z80 driver across 4 simulated VBlank frames so the Konami sound engine
+     * completes boot initialization before the very first player gunshot arrives! */
+    for (int f = 0; f < 4; f++) {
+        ws->z80.irq_line = 1;
+        z80_run_ex(g, &ws->z80, &ws->ym, &ws->psg, 1500);
+        ym2612_step_timers(&ws->ym, 3200);
+        ws->z80.irq_line = 0;
+        z80_run_ex(g, &ws->z80, &ws->ym, &ws->psg, 58500);
+        ym2612_step_timers(&ws->ym, 124600);
+    }
+
+    /* Activate dedicated gunfire synth only if a real sound driver booted (not a halted/0x0000 TMSS stub) */
+    ws->active = (ws->z80.pc != 0x0000u && !ws->z80.halted) ? 1 : 0;
 }
 
 static inline int is_player_weapon_sfx(u8 cmd) {

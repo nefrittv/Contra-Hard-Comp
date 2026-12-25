@@ -35,6 +35,19 @@ typedef struct NetInputSlot {
     u8  _pad;
 } NetInputSlot;
 
+/* Host-authoritative session rules enforced on P2 for the duration of a Netplay session */
+typedef struct NetSessionRules {
+    u8 jp_3hit_lifebar;
+    u8 jp_unlim_cont;
+    u8 starting_lives;
+    u8 same_char_2p;
+    u8 skip_cutscenes;
+    u8 gunslinger_mode;
+    u8 coloured_twins;
+    u8 gunslinger_rolled;
+    u8 gunslinger_map[2][4];
+} NetSessionRules;
+
 typedef struct Netplay {
     int  wsa_ready;
     u64  sock;           /* Main game UDP socket */
@@ -90,6 +103,11 @@ typedef struct Netplay {
     u32  sync_rx_count;
     u32  sync_frame;
     u32  last_chunk_tx_ms;
+
+    /* Host-authoritative rules received by Client */
+    NetSessionRules host_rules;
+    int  has_host_rules;
+    int  rules_updated_toast;
 } Netplay;
 
 void netplay_init(Netplay *np);
@@ -112,6 +130,8 @@ int  netplay_prepare_p2p(Netplay *np, u16 local_port);
 int  netplay_start_p2p_punch(Netplay *np, NetRole role, const char *friend_code);
 
 void netplay_trigger_resync(Netplay *np, const Genesis *g);
+void netplay_send_rules(Netplay *np, const Genesis *g);
+void netplay_apply_host_rules_to_genesis(const Netplay *np, Genesis *g);
 void netplay_poll(Netplay *np, Genesis *g, u32 now_ms);
 int  netplay_step_inputs(Netplay *np, Genesis *g, u16 local_buttons, u16 *out_p1, u16 *out_p2, u32 now_ms);
 

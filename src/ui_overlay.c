@@ -777,7 +777,12 @@ static void switch_tab(UIState *ui, int new_tab) {
     ui->ra_scroll = 0;
 }
 
+static int is_net_client_locked(const Netplay *np) {
+    return (np && np->role == NET_CLIENT && np->state != NET_STATE_IDLE) ? 1 : 0;
+}
+
 static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay *np, int dir) {
+    int host_locked = is_net_client_locked(np);
     if (ui->tab == TAB_GAME) {
         switch (ui->cursor) {
             case GI_RESUME:     if (dir == 0) ui->menu_open = 0; return UI_ACT_NONE;
@@ -792,6 +797,7 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
             case GI_EXIT:       return (dir == 0) ? UI_ACT_EXIT_GAME : UI_ACT_NONE;
         }
     } else if (ui->tab == TAB_GAMEPLAY) {
+        if (host_locked && ui->cursor != PI_SPRITE_LIMIT) return UI_ACT_NONE;
         switch (ui->cursor) {
             case PI_LIFE_MODE:    cfg->jp_3hit_lifebar ^= 1; return UI_ACT_APPLY_GAMEPLAY;
             case PI_UNLIM_CONT:   cfg->jp_unlim_cont ^= 1; return UI_ACT_APPLY_GAMEPLAY;
@@ -965,6 +971,7 @@ static UIAction activate_current_item(UIState *ui, AppConfig *cfg, const Netplay
                 return UI_ACT_NONE;
         }
     } else if (ui->tab == TAB_FUN) {
+        if (host_locked) return UI_ACT_NONE;
         switch (ui->cursor) {
             case FI_GUNSLINGER:
                 cfg->gunslinger_mode ^= 1;
@@ -1183,8 +1190,15 @@ static void get_launcher_help(int idx, int slot_hover, const char **l1, const ch
     }
 }
 
-static void get_tab_help(const UIState *ui, int rom_loaded, const char **tag, const char **l1, const char **l2) {
+static void get_tab_help(const UIState *ui, const Netplay *np, int rom_loaded, const char **tag, const char **l1, const char **l2) {
     *tag = "INFO";
+    if (is_net_client_locked(np) &&
+        ((ui->tab == TAB_GAMEPLAY && ui->cursor != PI_SPRITE_LIMIT) || ui->tab == TAB_FUN)) {
+        *tag = "LOCKED BY HOST (NETPLAY)";
+        *l1 = "Host controls all session rules during online/LAN co-op.";
+        *l2 = "Your local settings restore automatically after disconnect.";
+        return;
+    }
     if (ui->tab == TAB_GAME) {
         switch (ui->cursor) {
             case GI_RESUME:
@@ -1632,9 +1646,10 @@ static void render_controls_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
 static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg,
                                 const Netplay *np, int rom_loaded) {
     static const char *s_filter_names[3] = { "SHARP BILINEAR", "NEAREST PIXEL", "CRT SCANLINES" };
-    char lbl[10][40];
-    char val[10][48];
+    char lbl[12][40];
+    char val[12][48];
     int  cnt = tab_item_count(ui->tab);
+    int  host_locked = is_net_client_locked(np);
 
     if (ui->tab == TAB_GAME) {
         int has_save = savestate_slot_exists(cfg->save_slot);
@@ -1647,12 +1662,30 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
         snprintf(lbl[GI_RESET],      40, "RESET GAME");        snprintf(val[GI_RESET],      48, "A+B+C+START");
         snprintf(lbl[GI_EXIT],       40, "EXIT CLIENT");       snprintf(val[GI_EXIT],       48, "");
     } else if (ui->tab == TAB_GAMEPLAY) {
-        snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "< %s >", cfg->jp_3hit_lifebar ? "3-HIT (JP)" : "1-HIT (CLASSIC)");
-        snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "< %s >", cfg->jp_unlim_cont ? "UNLIMITED (JP)" : "5 LIMITED");
-        snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "< %d >", cfg->starting_lives);
-        snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "< %s >", cfg->same_char_2p ? "ON (ALLOW)" : "OFF (UNIQUE)");
-        snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "< %s >", cfg->skip_cutscenes ? "ON (START/B/C)" : "OFF (ORIGINAL)");
-        snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "< %s >", cfg->no_sprite_limit ? "ON" : "OFF");
+        if (host_locked) {
+            if (np->has_host_rules) {
+                const NetSessionRules *hr = &np->host_rules;
+                snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "%s [HOST]", hr->jp_3hit_lifebar ? "3-HIT (JP)" : "1-HIT (CLASSIC)");
+                snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "%s [HOST]", hr->jp_unlim_cont ? "UNLIMITED (JP)" : "5 LIMITED");
+                snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "%d [HOST]", hr->starting_lives ? hr->starting_lives : 3);
+                snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "%s [HOST]", hr->same_char_2p ? "ON (ALLOW)" : "OFF (UNIQUE)");
+                snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "%s [HOST]", hr->skip_cutscenes ? "ON (START/B/C)" : "OFF (ORIGINAL)");
+            } else {
+                snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "SYNCING... [HOST]");
+                snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "SYNCING... [HOST]");
+                snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "SYNCING... [HOST]");
+                snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "SYNCING... [HOST]");
+                snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "SYNCING... [HOST]");
+            }
+            snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "< %s >", cfg->no_sprite_limit ? "ON" : "OFF");
+        } else {
+            snprintf(lbl[PI_LIFE_MODE],    40, "LIFE SYSTEM");     snprintf(val[PI_LIFE_MODE],    48, "< %s >", cfg->jp_3hit_lifebar ? "3-HIT (JP)" : "1-HIT (CLASSIC)");
+            snprintf(lbl[PI_UNLIM_CONT],   40, "CONTINUES");       snprintf(val[PI_UNLIM_CONT],   48, "< %s >", cfg->jp_unlim_cont ? "UNLIMITED (JP)" : "5 LIMITED");
+            snprintf(lbl[PI_START_LIVES],  40, "STARTING LIVES");  snprintf(val[PI_START_LIVES],  48, "< %d >", cfg->starting_lives);
+            snprintf(lbl[PI_SAME_CHAR],    40, "2P SAME CHAR");    snprintf(val[PI_SAME_CHAR],    48, "< %s >", cfg->same_char_2p ? "ON (ALLOW)" : "OFF (UNIQUE)");
+            snprintf(lbl[PI_SKIP_SCENES],  40, "SKIP CUTSCENES");  snprintf(val[PI_SKIP_SCENES],  48, "< %s >", cfg->skip_cutscenes ? "ON (START/B/C)" : "OFF (ORIGINAL)");
+            snprintf(lbl[PI_SPRITE_LIMIT], 40, "NO SPRITE LIMIT"); snprintf(val[PI_SPRITE_LIMIT], 48, "< %s >", cfg->no_sprite_limit ? "ON" : "OFF");
+        }
     } else if (ui->tab == TAB_VIDEO_AUDIO) {
         snprintf(lbl[VI_RES],         40, "RESOLUTION");       snprintf(val[VI_RES],         48, "< %s >", g_res_presets[cfg->res_index].label);
         snprintf(lbl[VI_FULLSCREEN],  40, "DISPLAY MODE");     snprintf(val[VI_FULLSCREEN],  48, "< %s >", cfg->fullscreen ? "FULLSCREEN" : "WINDOWED");
@@ -1673,12 +1706,22 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
         snprintf(lbl[VI_HUD],         40, "TOP FPS HUD");      snprintf(val[VI_HUD],         48, "< %s >", cfg->show_hud ? "ON" : "OFF");
     } else if (ui->tab == TAB_FUN) {
         snprintf(lbl[FI_GUNSLINGER],     40, "GUNSLINGER [EXP]");
-        snprintf(val[FI_GUNSLINGER],     48, "< %s >", cfg->gunslinger_mode ? "ON (RANDOM 16)" : "OFF");
         snprintf(lbl[FI_COLOURED_TWINS], 40, "COLOURED TWINS");
-        if (!cfg->same_char_2p) {
-            snprintf(val[FI_COLOURED_TWINS], 48, "LOCKED (NEED 2P SAME CHAR)");
+        if (host_locked) {
+            if (np->has_host_rules) {
+                snprintf(val[FI_GUNSLINGER],     48, "%s [HOST]", np->host_rules.gunslinger_mode ? "ON (RANDOM 16)" : "OFF");
+                snprintf(val[FI_COLOURED_TWINS], 48, "%s [HOST]", np->host_rules.coloured_twins ? "ON" : "OFF");
+            } else {
+                snprintf(val[FI_GUNSLINGER],     48, "SYNCING... [HOST]");
+                snprintf(val[FI_COLOURED_TWINS], 48, "SYNCING... [HOST]");
+            }
         } else {
-            snprintf(val[FI_COLOURED_TWINS], 48, "< %s >", cfg->coloured_twins ? "ON" : "OFF");
+            snprintf(val[FI_GUNSLINGER],     48, "< %s >", cfg->gunslinger_mode ? "ON (RANDOM 16)" : "OFF");
+            if (!cfg->same_char_2p) {
+                snprintf(val[FI_COLOURED_TWINS], 48, "LOCKED (NEED 2P SAME CHAR)");
+            } else {
+                snprintf(val[FI_COLOURED_TWINS], 48, "< %s >", cfg->coloured_twins ? "ON" : "OFF");
+            }
         }
     } else {
         snprintf(lbl[NI_ROOM_CODE],     40, "ROOM CODE");      snprintf(val[NI_ROOM_CODE],     48, ui->editing_room ? "[%s_]" : "[%s]", cfg->room_code);
@@ -1704,8 +1747,10 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
             fill_rect(fb, 26, ry, 3, row_h - 3, 0xFFE83024u);
             fill_rect(fb, 29, ry, 1, row_h - 3, 0xFFFFB830u);
         }
+        int locked = (host_locked && ((ui->tab == TAB_GAMEPLAY && i != PI_SPRITE_LIMIT) || ui->tab == TAB_FUN)) ||
+                     (ui->tab == TAB_FUN && i == FI_COLOURED_TWINS && !cfg->same_char_2p);
         int ty = ry + (row_h - 11) / 2;
-        draw_text(fb, 40, ty, lbl[i], sel ? 0xFFFFFFFFu : 0xFFBCCADCu);
+        draw_text(fb, 40, ty, lbl[i], locked ? 0xFF6C7D94u : (sel ? 0xFFFFFFFFu : 0xFFBCCADCu));
 
         /* Visual armored volume gauge in VIDEO/AUDIO tab */
         if (ui->tab == TAB_VIDEO_AUDIO && i == VI_VOLUME) {
@@ -1719,7 +1764,6 @@ static void render_standard_tab(u32 *fb, const UIState *ui, const AppConfig *cfg
             }
             draw_text_right(fb, 598, ty, val[i], sel ? 0xFFFFD048u : 0xFFC8D4E4u);
         } else {
-            int locked = (ui->tab == TAB_FUN && i == FI_COLOURED_TWINS && !cfg->same_char_2p);
             draw_text_right(fb, 598, ty, val[i],
                             locked ? 0xFF6C7D94u : (sel ? 0xFFFFD048u : 0xFFC0CEDEu));
         }
@@ -2077,7 +2121,7 @@ int ui_render(UIState *ui, const AppConfig *cfg, const Netplay *np,
 
         /* Contextual Info Box (safely inside outer chassis) */
         const char *tag = "", *hl1 = "", *hl2 = "";
-        get_tab_help(ui, rom_loaded, &tag, &hl1, &hl2);
+        get_tab_help(ui, np, rom_loaded, &tag, &hl1, &hl2);
         draw_info_box(fb, 20, 296, 600, 36, tag, hl1, hl2);
 
         /* Dedicated Footer Strip (completely below outer chassis) */
